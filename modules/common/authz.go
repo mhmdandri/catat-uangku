@@ -10,13 +10,43 @@ import (
 var ErrForbidden = errors.New("forbidden")
 
 func EnsureGroupMember(db *gorm.DB, groupID, userID uuid.UUID) error {
-	var count int64
-	if err := db.Table("group_members").
+	_, err := GetGroupMemberRole(db, groupID, userID)
+	return err
+}
+
+func GetGroupMemberRole(db *gorm.DB, groupID, userID uuid.UUID) (string, error) {
+	var role string
+	err := db.Table("group_members").
+		Select("role").
 		Where("group_id = ? AND user_id = ? AND is_active = true", groupID, userID).
-		Count(&count).Error; err != nil {
+		Limit(1).
+		Scan(&role).Error
+	if err != nil {
+		return "", err
+	}
+	if role == "" {
+		return "", ErrForbidden
+	}
+	return role, nil
+}
+
+func EnsureGroupAdmin(db *gorm.DB, groupID, userID uuid.UUID) error {
+	role, err := GetGroupMemberRole(db, groupID, userID)
+	if err != nil {
 		return err
 	}
-	if count == 0 {
+	if role != "owner" && role != "admin" {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func EnsureGroupOwner(db *gorm.DB, groupID, userID uuid.UUID) error {
+	role, err := GetGroupMemberRole(db, groupID, userID)
+	if err != nil {
+		return err
+	}
+	if role != "owner" {
 		return ErrForbidden
 	}
 	return nil

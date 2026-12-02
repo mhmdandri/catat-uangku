@@ -7,3 +7,8 @@ type GroupRequest struct {
 	Name          string    `gorm:"type:varchar(100)" binding:"required" json:"name"`
 	Type          string    `gorm:"type:varchar(50)" binding:"required" json:"type"`
 }
+
+type GroupUpdateRequest struct {
+	Name string `binding:"required" json:"name"`
+	Type string `binding:"required" json:"type"`
+}

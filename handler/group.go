@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type groupHandler struct {
@@ -95,6 +96,128 @@ func (h *groupHandler) GetGroupByIDHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"data": grouResponse,
 	})
+}
+
+// UpdateGroupHandler godoc
+// @Summary Perbarui data group
+// @Tags Groups
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param id path string true "Group ID"
+// @Param request body groups.GroupUpdateRequest true "Data group"
+// @Success 200 {object} GroupDataResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /groups/{id} [put]
+func (h *groupHandler) UpdateGroupHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id tidak valid"})
+		return
+	}
+	var req groups.GroupUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Semua form wajib diisi"})
+		return
+	}
+	updated, err := h.groupService.Update(userID, id, req)
+	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Group tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": groups.FormatGroupResponse(updated)})
+}
+
+// DeleteGroupHandler godoc
+// @Summary Hapus group
+// @Tags Groups
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "Group ID"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /groups/{id} [delete]
+func (h *groupHandler) DeleteGroupHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id tidak valid"})
+		return
+	}
+	if err := h.groupService.Delete(userID, id); err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "hanya owner yang dapat menghapus grup"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Group tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Grup berhasil dihapus"})
+}
+
+// RemoveGroupMemberHandler godoc
+// @Summary Keluar dari group atau keluarkan anggota
+// @Tags Groups
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "Group ID"
+// @Param member_id path string true "Member User ID"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /groups/{id}/members/{member_id} [delete]
+func (h *groupHandler) RemoveGroupMemberHandler(c *gin.Context) {
+	requesterID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	groupID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
+		return
+	}
+	memberUserID, err := uuid.Parse(c.Param("member_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "member_id tidak valid"})
+		return
+	}
+	if err := h.groupService.RemoveMember(requesterID, groupID, memberUserID); err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Anggota tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Anggota berhasil dihapus dari grup"})
 }
 
 // GetGroupByUserID godoc

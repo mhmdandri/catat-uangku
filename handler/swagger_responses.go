@@ -4,6 +4,7 @@ import (
 	"catatan-keuangan/modules/accounts"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/categories"
+	"catatan-keuangan/modules/dashboard"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
 	"catatan-keuangan/modules/transactions"
@@ -76,6 +77,14 @@ type InvitationDataResponse struct {
 	Data invitations.Invitation `json:"data"`
 }
 
+type PendingInvitationsDataResponse struct {
+	Data []invitations.PendingInvitationResponse `json:"data"`
+}
+
+type GroupInvitationsDataResponse struct {
+	Data []invitations.Invitation `json:"data"`
+}
+
 type CategoryDataResponse struct {
 	Data categories.CategoryResponse `json:"data"`
 }
@@ -99,4 +108,8 @@ type TransactionListResponse struct {
 type TransactionListSummaryResponse struct {
 	Summary transactions.TransactionSummary    `json:"summary"`
 	Data    []transactions.TransactionResponse `json:"data"`
+}
+
+type DashboardSummaryDataResponse struct {
+	Data dashboard.DashboardSummaryResponse `json:"data"`
 }

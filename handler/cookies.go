@@ -1,29 +1,63 @@
 package handler
 
 import (
+	"catatan-keuangan/config"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 func isProd() bool {
-	return os.Getenv("APP_ENV") == "production"
+	if config.Cfg != nil && config.Cfg.AppEnv != "" {
+		return config.Cfg.AppEnv == "production"
+	}
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production")
 }
 
 func cookieDomain() string {
-	if !isProd() {
-		return ""
+	if config.Cfg != nil {
+		return config.Cfg.CookieDomain
 	}
-	return ".mohaproject.dev"
+	return strings.TrimSpace(os.Getenv("COOKIE_DOMAIN"))
 }
 
 func cookieSecure() bool {
+	if config.Cfg != nil {
+		return config.Cfg.CookieSecure
+	}
+	if raw := strings.TrimSpace(os.Getenv("COOKIE_SECURE")); raw != "" {
+		if val, err := strconv.ParseBool(raw); err == nil {
+			return val
+		}
+	}
 	return isProd()
 }
 
 func cookieSameSite() http.SameSite {
-	if isProd() {
+	raw := ""
+	if config.Cfg != nil {
+		raw = config.Cfg.CookieSameSite
+	} else {
+		raw = os.Getenv("COOKIE_SAMESITE")
+	}
+
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "strict":
+		return http.SameSiteStrictMode
+	case "lax":
+		return http.SameSiteLaxMode
+	case "none":
+		// Browser menolak SameSite=None jika Secure=false
+		if cookieSecure() {
+			return http.SameSiteNoneMode
+		}
+		return http.SameSiteLaxMode
+	}
+
+	if cookieSecure() {
 		return http.SameSiteNoneMode
 	}
 	return http.SameSiteLaxMode

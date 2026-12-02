@@ -7,6 +7,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type invitationHandler struct {
@@ -36,14 +38,14 @@ func (h *invitationHandler) SendInvitationGroupHandler(c *gin.Context) {
 	var invitationRequest invitations.InvitationRequest
 	if err := c.ShouldBindJSON(&invitationRequest); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Semua form wajib diisi",
+			"error": "Data undangan tidak valid",
 		})
 		return
 	}
 	newInvitation, err := h.invitationService.SendInvitationGroup(userID, invitationRequest)
 	if err != nil {
 		if errors.Is(err, common.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			c.JSON(http.StatusForbidden, gin.H{"error": "hanya owner atau admin yang dapat mengundang anggota"})
 			return
 		}
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -66,6 +68,7 @@ func (h *invitationHandler) SendInvitationGroupHandler(c *gin.Context) {
 // @Success 200 {object} InvitationDataResponse
 // @Failure 400 {object} ErrorResponse
 // @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
 // @Router /invitations/accept [post]
 func (h *invitationHandler) AcceptInvitationGroupHandler(c *gin.Context) {
 	userID, ok := userIDFromContext(c)
@@ -75,16 +78,20 @@ func (h *invitationHandler) AcceptInvitationGroupHandler(c *gin.Context) {
 	var tokenRequest invitations.AcceptInvitationRequest
 	if err := c.ShouldBindJSON(&tokenRequest); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Semua form wajib diisi",
+			"error": "Token undangan wajib diisi",
 		})
 		return
 	}
 	acceptedInvitation, err := h.invitationService.AcceptInvitationGroup(userID, tokenRequest)
 	if err != nil {
-		// if errors.Is(err, common.ErrForbidden) {
-		// 	c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
-		// 	return
-		// }
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "undangan bukan untuk akun email Anda"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})
@@ -93,4 +100,131 @@ func (h *invitationHandler) AcceptInvitationGroupHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"data": acceptedInvitation,
 	})
+}
+
+// DeclineInvitationGroupHandler godoc
+// @Summary Tolak undangan group
+// @Tags Invitations
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param request body invitations.DeclineInvitationRequest true "Token undangan"
+// @Success 200 {object} InvitationDataResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /invitations/decline [post]
+func (h *invitationHandler) DeclineInvitationGroupHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	var req invitations.DeclineInvitationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Token undangan wajib diisi"})
+		return
+	}
+	declined, err := h.invitationService.DeclineInvitationGroup(userID, req.Token)
+	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "undangan bukan untuk akun email Anda"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": declined})
+}
+
+// RevokeInvitationHandler godoc
+// @Summary Batalkan undangan group
+// @Tags Invitations
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "Invitation ID"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /invitations/{id} [delete]
+func (h *invitationHandler) RevokeInvitationHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id undangan tidak valid"})
+		return
+	}
+	if err := h.invitationService.RevokeInvitation(userID, id); err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Undangan berhasil dibatalkan"})
+}
+
+// GetPendingInvitationsForUserHandler godoc
+// @Summary Daftar undangan group masuk untuk user saat ini
+// @Tags Invitations
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {object} PendingInvitationsDataResponse
+// @Failure 400 {object} ErrorResponse
+// @Router /invitations/pending [get]
+func (h *invitationHandler) GetPendingInvitationsForUserHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	list, err := h.invitationService.GetPendingForUser(userID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list})
+}
+
+// GetPendingInvitationsByGroupHandler godoc
+// @Summary Daftar undangan tertunda untuk sebuah group
+// @Tags Invitations
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "Group ID"
+// @Success 200 {object} GroupInvitationsDataResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Router /invitations/group/{id} [get]
+func (h *invitationHandler) GetPendingInvitationsByGroupHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	groupID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
+		return
+	}
+	list, err := h.invitationService.GetPendingByGroup(userID, groupID)
+	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list})
 }

@@ -3,6 +3,8 @@ package groups
 import (
 	"catatan-keuangan/modules/common"
 	groupmembers "catatan-keuangan/modules/group_members"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +15,9 @@ type Service interface {
 	Create(userID uuid.UUID, groupRequest GroupRequest) (Group, error)
 	FindByID(userID, ID uuid.UUID) (Group, error)
 	FindGroupByUserID(userID uuid.UUID) ([]Group, error)
+	Update(userID, ID uuid.UUID, req GroupUpdateRequest) (Group, error)
+	Delete(userID, ID uuid.UUID) error
+	RemoveMember(requesterID, groupID, targetUserID uuid.UUID) error
 	CountGroupTransactions(groupIDs []uuid.UUID) (int64, error)
 }
 
@@ -29,11 +34,17 @@ func NewService(repository Repository, db *gorm.DB) *service {
 }
 
 func (s *service) Create(userID uuid.UUID, groupRequest GroupRequest) (Group, error) {
+	name := strings.TrimSpace(groupRequest.Name)
+	groupType := strings.TrimSpace(groupRequest.Type)
+	if name == "" || groupType == "" {
+		return Group{}, errors.New("nama dan tipe grup wajib diisi")
+	}
+
 	var newGroup Group
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		group := Group{
-			Name: groupRequest.Name,
-			Type: groupRequest.Type,
+			Name: name,
+			Type: groupType,
 		}
 		txRepo := NewRepository(tx)
 		createdGroup, err := txRepo.Create(group)
@@ -50,7 +61,11 @@ func (s *service) Create(userID uuid.UUID, groupRequest GroupRequest) (Group, er
 		if err := tx.Create(&creatorMember).Error; err != nil {
 			return err
 		}
-		newGroup = createdGroup
+		loaded, err := txRepo.FindByID(createdGroup.ID)
+		if err != nil {
+			return err
+		}
+		newGroup = loaded
 		return nil
 	})
 	return newGroup, err
@@ -60,13 +75,74 @@ func (s *service) FindByID(userID, ID uuid.UUID) (Group, error) {
 	if err := common.EnsureGroupMember(s.db, ID, userID); err != nil {
 		return Group{}, err
 	}
-	group, err := s.repository.FindByID(ID)
-	return group, err
+	return s.repository.FindByID(ID)
 }
 
 func (s *service) FindGroupByUserID(userID uuid.UUID) ([]Group, error) {
-	groups, err := s.repository.FindGroupByUserID(userID)
-	return groups, err
+	return s.repository.FindGroupByUserID(userID)
+}
+
+func (s *service) Update(userID, ID uuid.UUID, req GroupUpdateRequest) (Group, error) {
+	if err := common.EnsureGroupAdmin(s.db, ID, userID); err != nil {
+		return Group{}, err
+	}
+	name := strings.TrimSpace(req.Name)
+	groupType := strings.TrimSpace(req.Type)
+	if name == "" || groupType == "" {
+		return Group{}, errors.New("nama dan tipe grup wajib diisi")
+	}
+	if err := s.repository.Update(ID, name, groupType); err != nil {
+		return Group{}, err
+	}
+	return s.repository.FindByID(ID)
+}
+
+func (s *service) Delete(userID, ID uuid.UUID) error {
+	if err := common.EnsureGroupOwner(s.db, ID, userID); err != nil {
+		return err
+	}
+	return s.repository.Delete(ID)
+}
+
+func (s *service) RemoveMember(requesterID, groupID, targetUserID uuid.UUID) error {
+	requester, err := s.repository.FindActiveMember(groupID, requesterID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.ErrForbidden
+		}
+		return err
+	}
+
+	target, err := s.repository.FindActiveMember(groupID, targetUserID)
+	if err != nil {
+		return err
+	}
+
+	if err := canRemoveMember(requester.Role, target.Role, requesterID == targetUserID); err != nil {
+		return err
+	}
+
+	return s.repository.DeactivateMember(groupID, targetUserID)
+}
+
+func canRemoveMember(requesterRole, targetRole string, isSelf bool) error {
+	if isSelf {
+		if requesterRole == "owner" {
+			return errors.New("owner grup tidak dapat keluar; hapus grup jika ingin membubarkan")
+		}
+		return nil
+	}
+
+	if requesterRole != "owner" && requesterRole != "admin" {
+		return common.ErrForbidden
+	}
+	if targetRole == "owner" {
+		return common.ErrForbidden
+	}
+	if requesterRole == "admin" && targetRole == "admin" {
+		return common.ErrForbidden
+	}
+	return nil
 }
 
 func (s *service) CountGroupTransactions(groupIDs []uuid.UUID) (int64, error) {

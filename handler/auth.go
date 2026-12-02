@@ -109,6 +109,7 @@ func (h *authHandler) GoogleCallback(c *gin.Context) {
 		lifespan = 7 * 24 * time.Hour
 	}
 	maxAge := int(lifespan / time.Second)
+	c.SetCookie("oauth_state", "", -1, "/", "", cookieSecure(), true)
 	setAuthCookie(c, "access_token", access, 15*60)
 	setAuthCookie(c, "refresh_token", refresh, maxAge)
 	c.SetCookie("oauth_remember", "", -1, "/", "", cookieSecure(), true)
@@ -259,9 +260,11 @@ func (h *authHandler) Logout(c *gin.Context) {
 	}
 	if err := h.authService.Logout(rt); err != nil {
 		setAuthCookie(c, "refresh_token", "", -1)
+		setAuthCookie(c, "access_token", "", -1)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "refresh token tidak valid"})
 		return
 	}
 	setAuthCookie(c, "refresh_token", "", -1)
+	setAuthCookie(c, "access_token", "", -1)
 	c.JSON(http.StatusOK, gin.H{"message": "logout berhasil"})
 }

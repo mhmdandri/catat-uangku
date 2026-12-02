@@ -8,6 +8,7 @@ import (
 	"catatan-keuangan/modules/attachments"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/categories"
+	"catatan-keuangan/modules/dashboard"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
 	"catatan-keuangan/modules/transactions"
@@ -27,6 +28,9 @@ func InitRoutes(r *gin.Engine) {
 	accountRepository := accounts.NewRepository(database.DB)
 	accountService := accounts.NewService(accountRepository, database.DB)
 	accountHandler := handler.NewAccountHandler(accountService)
+	dashboardRepository := dashboard.NewRepository(database.DB)
+	dashboardService := dashboard.NewService(dashboardRepository, accountRepository)
+	dashboardHandler := handler.NewDashboardHandler(dashboardService)
 	groupRepository := groups.NewRepository(database.DB)
 	groupService := groups.NewService(groupRepository, database.DB)
 	groupHandler := handler.NewGroupHandler(groupService)
@@ -55,6 +59,7 @@ func InitRoutes(r *gin.Engine) {
 
 		v1.Use(middleware.AuthMiddleware())
 		v1.GET("/auth/me", authHandler.Me)
+		v1.GET("/dashboard/summary", dashboardHandler.GetSummary)
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)
 		v1.POST("/profile/avatar", userProfileHandler.UploadAvatar)
@@ -73,10 +78,17 @@ func InitRoutes(r *gin.Engine) {
 
 		v1.POST("/groups", groupHandler.CreateGroupHandler)
 		v1.GET("/groups/:id", groupHandler.GetGroupByIDHandler)
+		v1.PUT("/groups/:id", groupHandler.UpdateGroupHandler)
+		v1.DELETE("/groups/:id", groupHandler.DeleteGroupHandler)
+		v1.DELETE("/groups/:id/members/:member_id", groupHandler.RemoveGroupMemberHandler)
 		v1.GET("/groups/user/:id", groupHandler.GetGroupByUserID)
 
 		v1.POST("/invitations", invitationHandler.SendInvitationGroupHandler)
+		v1.GET("/invitations/pending", invitationHandler.GetPendingInvitationsForUserHandler)
+		v1.GET("/invitations/group/:id", invitationHandler.GetPendingInvitationsByGroupHandler)
 		v1.POST("/invitations/accept", invitationHandler.AcceptInvitationGroupHandler)
+		v1.POST("/invitations/decline", invitationHandler.DeclineInvitationGroupHandler)
+		v1.DELETE("/invitations/:id", invitationHandler.RevokeInvitationHandler)
 
 		v1.POST("/categories", categoryHandler.CreateCategoryHandler)
 		v1.GET("/categories", categoryHandler.GetAllCategoriesHandler)
