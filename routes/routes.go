@@ -43,7 +43,7 @@ func InitRoutes(r *gin.Engine) {
 	transactionRepository := transactions.NewRepository(database.DB)
 	attachmentRepository := attachments.NewRepository(database.DB)
 	attachmentService := attachments.NewService(attachmentRepository, "uploads/attachments", "/uploads/attachments")
-	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService)
+	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService, categoryRepository)
 	transactionHandler := handler.NewTransactionHandler(transactionService)
 	refreshRepository := auth.NewRefreshRepository(database.DB)
 	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB)
@@ -94,6 +94,7 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/categories", categoryHandler.GetAllCategoriesHandler)
 
 		v1.POST("/transactions", transactionHandler.CreateTransaction)
+		v1.POST("/transactions/transfer", transactionHandler.CreateTransfer)
 		v1.GET("/transactions", transactionHandler.GetAllTransactions)
 		v1.GET("/transactions/:id", transactionHandler.GetTransactionByID)
 		v1.GET("/transactions/account/:account_id", transactionHandler.GetTransactionsByAccountID)

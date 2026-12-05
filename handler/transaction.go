@@ -66,6 +66,45 @@ func (h *transactionHandler) CreateTransaction(c *gin.Context) {
 	})
 }
 
+// CreateTransfer godoc
+// @Summary Transfer dana antar rekening
+// @Tags Transactions
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param request body transactions.TransferRequest true "Data transfer"
+// @Success 201 {object} map[string]interface{}
+// @Failure 400 {object} ErrorResponse
+// @Router /transactions/transfer [post]
+func (h *transactionHandler) CreateTransfer(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	var req transactions.TransferRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	result, err := h.transactionService.CreateTransfer(userID, req)
+	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "akun atau kategori tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"expense_transaction": result.ExpenseTransaction,
+		"income_transaction":  result.IncomeTransaction,
+	})
+}
+
 // GetAllTransactions godoc
 // @Summary Daftar transaksi
 // @Tags Transactions
