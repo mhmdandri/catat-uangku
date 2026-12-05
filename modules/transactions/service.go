@@ -23,6 +23,12 @@ type TransferResult struct {
 	IncomeTransaction  Transactions `json:"income_transaction"`
 }
 
+type PaginatedGroupTransactionsResult struct {
+	Transactions []Transactions        `json:"transactions"`
+	Summary      TransactionSummary    `json:"summary"`
+	Pagination   TransactionPagination `json:"pagination"`
+}
+
 type Service interface {
 	Create(userID uuid.UUID, transactionReq TransactionRequest) (Transactions, error)
 	CreateTransfer(userID uuid.UUID, req TransferRequest) (TransferResult, error)
@@ -33,6 +39,7 @@ type Service interface {
 	GetTransactionByAccountID(userID, accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
+	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error)
 }
 type service struct {
 	repository        Repository
@@ -284,6 +291,42 @@ func (s *service) GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, 
 	return transactions, nil
 }
 
+func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error) {
+	if err := common.EnsureGroupMember(s.db, groupID, userID); err != nil {
+		return PaginatedGroupTransactionsResult{}, err
+	}
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, page, limit)
+	if err != nil {
+		return PaginatedGroupTransactionsResult{}, err
+	}
+
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = int((totalItems + int64(limit) - 1) / int64(limit))
+	}
+
+	return PaginatedGroupTransactionsResult{
+		Transactions: items,
+		Summary:      summary,
+		Pagination: TransactionPagination{
+			Page:       page,
+			Limit:      limit,
+			TotalItems: totalItems,
+			TotalPages: totalPages,
+		},
+	}, nil
+}
+
 func (s *service) GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
 	transactions, err := s.repository.GetTransactionByUserID(userID, startDate, endDate)
 	if err != nil {
@@ -460,8 +503,17 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 			allowedGroupIDs = append(allowedGroupIDs, *toAcc.GroupID)
 		}
 
-		if err := s.ensureCategoryAccessAnyGroup(tx, req.CategoryID, userID, allowedGroupIDs); err != nil {
-			return err
+		var categoryID uuid.UUID
+		if req.CategoryID != nil && *req.CategoryID != uuid.Nil {
+			if err := s.ensureCategoryAccessAnyGroup(tx, *req.CategoryID, userID, allowedGroupIDs); err != nil {
+				return err
+			}
+			categoryID = *req.CategoryID
+		} else {
+			categoryID, err = s.resolveDefaultTransferCategory(tx, userID, allowedGroupIDs)
+			if err != nil {
+				return err
+			}
 		}
 
 		date := time.Now()
@@ -472,7 +524,7 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 		expenseDesc := buildTransferDescription(req.Description, "Transfer ke "+toAcc.Name)
 		expenseTx, err := createTransferLeg(tx, transferLegParams{
 			groupID:     fromAcc.GroupID,
-			categoryID:  req.CategoryID,
+			categoryID:  categoryID,
 			userID:      userID,
 			accountID:   req.FromAccountID,
 			title:       title + " (Transfer Out)",
@@ -489,7 +541,7 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 		incomeDesc := buildTransferDescription(req.Description, "Transfer dari "+fromAcc.Name)
 		incomeTx, err := createTransferLeg(tx, transferLegParams{
 			groupID:     toAcc.GroupID,
-			categoryID:  req.CategoryID,
+			categoryID:  categoryID,
 			userID:      userID,
 			accountID:   req.ToAccountID,
 			title:       title + " (Transfer In)",
@@ -556,6 +608,51 @@ func createTransferLeg(tx *gorm.DB, p transferLegParams) (Transactions, error) {
 		return Transactions{}, err
 	}
 	return created, nil
+}
+
+func findTransferCategory(tx *gorm.DB, where string, args ...any) (uuid.UUID, bool, error) {
+	var cat categories.Category
+	err := tx.Where(where, args...).Order("created_at ASC").First(&cat).Error
+	if err == nil {
+		return cat.ID, true, nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return uuid.Nil, false, nil
+	}
+	return uuid.Nil, false, err
+}
+
+func (s *service) resolveDefaultTransferCategory(tx *gorm.DB, userID uuid.UUID, allowedGroupIDs []uuid.UUID) (uuid.UUID, error) {
+	// 1. Prefer user's own "Transfer" category in DB
+	if id, found, err := findTransferCategory(tx, "owner_user_id = ? AND group_id IS NULL AND LOWER(name) = ?", userID, "transfer"); err != nil || found {
+		return id, err
+	}
+
+	// 2. Next check group "Transfer" category if transfer involves group account(s)
+	if len(allowedGroupIDs) > 0 {
+		if id, found, err := findTransferCategory(tx, "group_id IN ? AND LOWER(name) = ?", allowedGroupIDs, "transfer"); err != nil || found {
+			return id, err
+		}
+	}
+
+	// 3. Fall back to global seeded "Transfer" category
+	if id, found, err := findTransferCategory(tx, "owner_user_id IS NULL AND group_id IS NULL AND LOWER(name) = ?", "transfer"); err != nil || found {
+		return id, err
+	}
+
+	// 4. Create user-owned "Transfer" category dynamically in DB if missing
+	defaultColor := "#10B981"
+	newCat := categories.Category{
+		OwnerUserID: &userID,
+		Name:        "Transfer",
+		Type:        "expense",
+		Color:       &defaultColor,
+		Icon:        "ArrowRightLeft",
+	}
+	if err := tx.Create(&newCat).Error; err != nil {
+		return uuid.Nil, err
+	}
+	return newCat.ID, nil
 }
 
 func (s *service) ensureCategoryAccessAnyGroup(tx *gorm.DB, categoryID, userID uuid.UUID, groupIDs []uuid.UUID) error {

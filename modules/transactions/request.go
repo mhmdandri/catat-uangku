@@ -24,7 +24,7 @@ type TransactionRequest struct {
 type TransferRequest struct {
 	FromAccountID uuid.UUID  `json:"from_account_id" binding:"required"`
 	ToAccountID   uuid.UUID  `json:"to_account_id" binding:"required"`
-	CategoryID    uuid.UUID  `json:"category_id" binding:"required"`
+	CategoryID    *uuid.UUID `json:"category_id"`
 	Title         string     `json:"title" binding:"required"`
 	TotalAmount   float64    `json:"total_amount" binding:"required,gt=0"`
 	Description   *string    `json:"description"`

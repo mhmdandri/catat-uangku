@@ -17,10 +17,15 @@ import (
 )
 
 type stubTxService struct {
-	gotUserID uuid.UUID
-	gotReq    transactions.TransferRequest
-	res       transactions.TransferResult
-	err       error
+	gotUserID     uuid.UUID
+	gotReq        transactions.TransferRequest
+	gotGroupID    uuid.UUID
+	gotGroupType  string
+	gotGroupPage  int
+	gotGroupLimit int
+	res           transactions.TransferResult
+	paginatedRes  transactions.PaginatedGroupTransactionsResult
+	err           error
 }
 
 func (s *stubTxService) Create(uuid.UUID, transactions.TransactionRequest) (transactions.Transactions, error) {
@@ -49,6 +54,14 @@ func (s *stubTxService) GetTransactionByUserID(uuid.UUID, time.Time, time.Time) 
 }
 func (s *stubTxService) GetTransactionByGroupID(uuid.UUID, uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
 	return nil, nil
+}
+func (s *stubTxService) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, _ time.Time, _ time.Time, txType string, page, limit int) (transactions.PaginatedGroupTransactionsResult, error) {
+	s.gotUserID = userID
+	s.gotGroupID = groupID
+	s.gotGroupType = txType
+	s.gotGroupPage = page
+	s.gotGroupLimit = limit
+	return s.paginatedRes, s.err
 }
 
 func TestCreateTransferHandler(t *testing.T) {
@@ -100,6 +113,24 @@ func TestCreateTransferHandler(t *testing.T) {
 	}
 	if resp.Expense.Type != "expense" || resp.Income.Type != "income" || svc.gotUserID != userID {
 		t.Fatalf("unexpected response/args: %+v userID=%s", resp, svc.gotUserID)
+	}
+
+	// 1b. Success without category_id -> 201 (defaults to DB Transfer category)
+	noCatPayload, _ := json.Marshal(map[string]any{
+		"from_account_id": fromID.String(),
+		"to_account_id":   toID.String(),
+		"title":           "Tarikan Otomatis",
+		"total_amount":    250000,
+	})
+	reqNoCat := httptest.NewRequest(http.MethodPost, "/transactions/transfer", bytes.NewReader(noCatPayload))
+	reqNoCat.Header.Set("Content-Type", "application/json")
+	recNoCat := httptest.NewRecorder()
+	r.ServeHTTP(recNoCat, reqNoCat)
+	if recNoCat.Code != http.StatusCreated {
+		t.Fatalf("expected 201 without category_id, got %d body=%s", recNoCat.Code, recNoCat.Body.String())
+	}
+	if svc.gotReq.CategoryID != nil {
+		t.Fatalf("expected nil CategoryID when omitted, got %v", svc.gotReq.CategoryID)
 	}
 
 	// 2. Missing auth -> 401

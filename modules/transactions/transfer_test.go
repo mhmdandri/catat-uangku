@@ -70,10 +70,11 @@ func (c *transferConnector) Connect(context.Context) (driver.Conn, error) {
 func (c *transferConnector) Driver() driver.Driver { return nil }
 
 type transferConn struct {
-	db      *transferMemDB
-	inTx    bool
-	txTxs   map[uuid.UUID]Transactions
-	txLines []transactionlines.TransactionLine
+	db           *transferMemDB
+	inTx         bool
+	txCategories map[uuid.UUID]categories.Category
+	txTxs        map[uuid.UUID]Transactions
+	txLines      []transactionlines.TransactionLine
 }
 
 func (c *transferConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unsupported") }
@@ -83,6 +84,10 @@ func (c *transferConn) Begin() (driver.Tx, error)           { return c.BeginTx(c
 func (c *transferConn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
 	c.db.mu.Lock()
 	c.inTx = true
+	c.txCategories = make(map[uuid.UUID]categories.Category, len(c.db.categories))
+	for k, v := range c.db.categories {
+		c.txCategories[k] = v
+	}
 	c.txTxs = make(map[uuid.UUID]Transactions, len(c.db.txs))
 	for k, v := range c.db.txs {
 		c.txTxs[k] = v
@@ -172,6 +177,47 @@ func (c *transferConn) QueryContext(_ context.Context, query string, args []driv
 		return &transferRows{cols: []string{"id"}, data: [][]driver.Value{{id.String()}}}, nil
 	}
 
+	if strings.Contains(query, `INSERT INTO "categories"`) {
+		id := uuid.New()
+		var groupID *uuid.UUID
+		if s, ok := args[0].Value.(string); ok && s != "" {
+			g := uuid.MustParse(s)
+			groupID = &g
+		}
+		var ownerID *uuid.UUID
+		if s, ok := args[1].Value.(string); ok && s != "" {
+			o := uuid.MustParse(s)
+			ownerID = &o
+		}
+		name, _ := args[2].Value.(string)
+		catType, _ := args[3].Value.(string)
+		var color *string
+		if s, ok := args[4].Value.(string); ok {
+			col := s
+			color = &col
+		}
+		icon, _ := args[5].Value.(string)
+		createdAt, _ := args[6].Value.(time.Time)
+		updatedAt, _ := args[7].Value.(time.Time)
+		if len(args) > 8 {
+			if s, ok := args[8].Value.(string); ok && s != "" {
+				id = uuid.MustParse(s)
+			}
+		}
+		c.txCategories[id] = categories.Category{
+			ID:          id,
+			GroupID:     groupID,
+			OwnerUserID: ownerID,
+			Name:        name,
+			Type:        catType,
+			Color:       color,
+			Icon:        icon,
+			CreatedAt:   createdAt,
+			UpdatedAt:   updatedAt,
+		}
+		return &transferRows{cols: []string{"id"}, data: [][]driver.Value{{id.String()}}}, nil
+	}
+
 	if strings.Contains(query, `FROM "accounts"`) && len(args) >= 1 {
 		idStr, _ := args[0].Value.(string)
 		id, err := uuid.Parse(idStr)
@@ -219,30 +265,80 @@ func (c *transferConn) QueryContext(_ context.Context, query string, args []driv
 		return &transferRows{cols: []string{"role"}}, nil
 	}
 
-	if strings.Contains(query, `FROM "categories"`) && len(args) >= 1 {
-		idStr, _ := args[0].Value.(string)
-		id, err := uuid.Parse(idStr)
-		if err != nil {
+	if strings.Contains(query, `FROM "categories"`) {
+		catRow := func(cat categories.Category) *transferRows {
+			var gVal, oVal, cVal driver.Value
+			if cat.GroupID != nil {
+				gVal = cat.GroupID.String()
+			}
+			if cat.OwnerUserID != nil {
+				oVal = cat.OwnerUserID.String()
+			}
+			if cat.Color != nil {
+				cVal = *cat.Color
+			}
+			return &transferRows{
+				cols: []string{"id", "group_id", "owner_user_id", "name", "type", "color", "icon"},
+				data: [][]driver.Value{{cat.ID.String(), gVal, oVal, cat.Name, cat.Type, cVal, cat.Icon}},
+			}
+		}
+		sourceCats := c.txCategories
+		if !c.inTx {
+			sourceCats = c.db.categories
+		}
+
+		if strings.Contains(query, `owner_user_id =`) && len(args) >= 2 {
+			uStr, _ := args[0].Value.(string)
+			uID, _ := uuid.Parse(uStr)
+			targetName, _ := args[1].Value.(string)
+			for _, cat := range sourceCats {
+				if cat.OwnerUserID != nil && *cat.OwnerUserID == uID && cat.GroupID == nil && strings.EqualFold(cat.Name, targetName) {
+					return catRow(cat), nil
+				}
+			}
 			return &transferRows{cols: []string{"id"}}, nil
 		}
-		cat, ok := c.db.categories[id]
-		if !ok {
+
+		if strings.Contains(query, `group_id IN`) && len(args) >= 2 {
+			targetName, _ := args[len(args)-2].Value.(string)
+			for _, arg := range args[:len(args)-2] {
+				gStr, _ := arg.Value.(string)
+				gID, err := uuid.Parse(gStr)
+				if err != nil {
+					continue
+				}
+				for _, cat := range sourceCats {
+					if cat.GroupID != nil && *cat.GroupID == gID && strings.EqualFold(cat.Name, targetName) {
+						return catRow(cat), nil
+					}
+				}
+			}
 			return &transferRows{cols: []string{"id"}}, nil
 		}
-		var gVal, oVal, cVal driver.Value
-		if cat.GroupID != nil {
-			gVal = cat.GroupID.String()
+
+		if strings.Contains(query, `owner_user_id IS NULL`) && len(args) >= 1 {
+			targetName, _ := args[0].Value.(string)
+			for _, cat := range sourceCats {
+				if cat.OwnerUserID == nil && cat.GroupID == nil && strings.EqualFold(cat.Name, targetName) {
+					return catRow(cat), nil
+				}
+			}
+			return &transferRows{cols: []string{"id"}}, nil
 		}
-		if cat.OwnerUserID != nil {
-			oVal = cat.OwnerUserID.String()
+
+		if len(args) >= 1 {
+			idStr, _ := args[0].Value.(string)
+			id, err := uuid.Parse(idStr)
+			if err != nil {
+				return &transferRows{cols: []string{"id"}}, nil
+			}
+			cat, ok := sourceCats[id]
+			if !ok {
+				return &transferRows{cols: []string{"id"}}, nil
+			}
+			return catRow(cat), nil
 		}
-		if cat.Color != nil {
-			cVal = *cat.Color
-		}
-		return &transferRows{
-			cols: []string{"id", "group_id", "owner_user_id", "name", "type", "color", "icon"},
-			data: [][]driver.Value{{cat.ID.String(), gVal, oVal, cat.Name, cat.Type, cVal, cat.Icon}},
-		}, nil
+		return &transferRows{cols: []string{"id"}}, nil
 	}
 
 	if strings.Contains(query, `FROM "transactions"`) && len(args) >= 1 {
@@ -298,6 +394,7 @@ type transferTx struct{ conn *transferConn }
 
 func (tx *transferTx) Commit() error {
 	if tx.conn.inTx {
+		tx.conn.db.categories = tx.conn.txCategories
 		tx.conn.db.txs = tx.conn.txTxs
 		tx.conn.db.lines = tx.conn.txLines
 		tx.conn.inTx = false
@@ -332,7 +429,8 @@ func (r *transferRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-func strPtr(s string) *string { return &s }
+func strPtr(s string) *string    { return &s }
+func uuidPtr(u uuid.UUID) *uuid.UUID { return &u }
 
 func (db *transferMemDB) accountBalanceDelta(accountID uuid.UUID) float64 {
 	var delta float64
@@ -391,7 +489,7 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		res, err := svc.CreateTransfer(userID, TransferRequest{
 			FromAccountID: personalBCA.ID,
 			ToAccountID:   personalCash.ID,
-			CategoryID:    personalCat.ID,
+			CategoryID:    uuidPtr(personalCat.ID),
 			Title:         "Tarikan Tunai",
 			TotalAmount:   500000,
 			Description:   strPtr("Ambil uang ATM"),
@@ -425,7 +523,7 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		res, err := svc.CreateTransfer(userID, TransferRequest{
 			FromAccountID: personalBCA.ID,
 			ToAccountID:   groupASavings.ID,
-			CategoryID:    globalCat.ID,
+			CategoryID:    uuidPtr(globalCat.ID),
 			Title:         "Setor Kas Keluarga",
 			TotalAmount:   250000,
 		})
@@ -448,7 +546,7 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		res, err := svc.CreateTransfer(userID, TransferRequest{
 			FromAccountID: groupASavings.ID,
 			ToAccountID:   personalCash.ID,
-			CategoryID:    groupACat.ID,
+			CategoryID:    uuidPtr(groupACat.ID),
 			Title:         "Reimburse Belanja",
 			TotalAmount:   150000,
 		})
@@ -471,7 +569,7 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		res, err := svc.CreateTransfer(userID, TransferRequest{
 			FromAccountID: groupASavings.ID,
 			ToAccountID:   groupBChecking.ID,
-			CategoryID:    groupACat.ID,
+			CategoryID:    uuidPtr(groupACat.ID),
 			Title:         "Dana Liburan",
 			TotalAmount:   750000,
 		})
@@ -489,6 +587,89 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("default category resolves user Transfer category from DB", func(t *testing.T) {
+		db, svc := setup()
+		globalTransfer := categories.Category{ID: uuid.New(), Name: "Transfer", Type: "expense", Icon: "ArrowRightLeft"}
+		userTransfer := categories.Category{ID: uuid.New(), OwnerUserID: &userID, Name: "Transfer", Type: "expense", Icon: "ArrowRightLeft"}
+		db.categories[globalTransfer.ID] = globalTransfer
+		db.categories[userTransfer.ID] = userTransfer
+
+		res, err := svc.CreateTransfer(userID, TransferRequest{
+			FromAccountID: personalBCA.ID,
+			ToAccountID:   personalCash.ID,
+			Title:         "Topup Cash",
+			TotalAmount:   100000,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ExpenseTransaction.CategoryID != userTransfer.ID || res.IncomeTransaction.CategoryID != userTransfer.ID {
+			t.Fatalf("expected user DB Transfer category %s, got out=%s in=%s", userTransfer.ID, res.ExpenseTransaction.CategoryID, res.IncomeTransaction.CategoryID)
+		}
+	})
+
+	t.Run("default category resolves group Transfer category from DB", func(t *testing.T) {
+		db, svc := setup()
+		globalTransfer := categories.Category{ID: uuid.New(), Name: "Transfer", Type: "expense", Icon: "ArrowRightLeft"}
+		groupTransfer := categories.Category{ID: uuid.New(), GroupID: &groupA, Name: "Transfer", Type: "expense", Icon: "ArrowRightLeft"}
+		db.categories[globalTransfer.ID] = globalTransfer
+		db.categories[groupTransfer.ID] = groupTransfer
+
+		res, err := svc.CreateTransfer(userID, TransferRequest{
+			FromAccountID: personalBCA.ID,
+			ToAccountID:   groupASavings.ID,
+			Title:         "Setor Grup",
+			TotalAmount:   100000,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ExpenseTransaction.CategoryID != groupTransfer.ID || res.IncomeTransaction.CategoryID != groupTransfer.ID {
+			t.Fatalf("expected group DB Transfer category %s, got out=%s in=%s", groupTransfer.ID, res.ExpenseTransaction.CategoryID, res.IncomeTransaction.CategoryID)
+		}
+	})
+
+	t.Run("default category falls back to global Transfer category in DB", func(t *testing.T) {
+		db, svc := setup()
+		globalTransfer := categories.Category{ID: uuid.New(), Name: "Transfer", Type: "expense", Icon: "ArrowRightLeft"}
+		db.categories[globalTransfer.ID] = globalTransfer
+
+		res, err := svc.CreateTransfer(userID, TransferRequest{
+			FromAccountID: personalBCA.ID,
+			ToAccountID:   personalCash.ID,
+			Title:         "Pindah Dana",
+			TotalAmount:   50000,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ExpenseTransaction.CategoryID != globalTransfer.ID || res.IncomeTransaction.CategoryID != globalTransfer.ID {
+			t.Fatalf("expected global Transfer category %s, got out=%s in=%s", globalTransfer.ID, res.ExpenseTransaction.CategoryID, res.IncomeTransaction.CategoryID)
+		}
+	})
+
+	t.Run("default category creates Transfer category for user when absent in DB", func(t *testing.T) {
+		db, svc := setup()
+		beforeCount := len(db.categories)
+
+		res, err := svc.CreateTransfer(userID, TransferRequest{
+			FromAccountID: personalBCA.ID,
+			ToAccountID:   personalCash.ID,
+			Title:         "Transfer Pertama",
+			TotalAmount:   75000,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(db.categories) != beforeCount+1 {
+			t.Fatalf("expected 1 new Transfer category created in DB, got delta=%d", len(db.categories)-beforeCount)
+		}
+		createdCat, ok := db.categories[res.ExpenseTransaction.CategoryID]
+		if !ok || createdCat.Name != "Transfer" || createdCat.OwnerUserID == nil || *createdCat.OwnerUserID != userID {
+			t.Fatalf("unexpected created category: %+v", createdCat)
+		}
+	})
+
 	negatives := []struct {
 		name    string
 		req     TransferRequest
@@ -496,46 +677,46 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 	}{
 		{
 			name: "same account",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalBCA.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalBCA.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 		},
 		{
 			name: "inactive from account",
-			req:  TransferRequest{FromAccountID: inactiveAcc.ID, ToAccountID: personalCash.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: inactiveAcc.ID, ToAccountID: personalCash.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 		},
 		{
 			name: "inactive to account",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: inactiveAcc.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: inactiveAcc.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 		},
 		{
 			name:    "not owner of personal account",
-			req:     TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: otherPersonal.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:     TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: otherPersonal.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 			wantErr: common.ErrForbidden,
 		},
 		{
 			name:    "not member of group account",
-			req:     TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: otherGroupAcc.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:     TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: otherGroupAcc.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 			wantErr: common.ErrForbidden,
 		},
 		{
 			name:    "unshared group account",
-			req:     TransferRequest{FromAccountID: groupAPrivate.ID, ToAccountID: personalCash.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 1000},
+			req:     TransferRequest{FromAccountID: groupAPrivate.ID, ToAccountID: personalCash.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 1000},
 			wantErr: common.ErrForbidden,
 		},
 		{
 			name: "other user personal category",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: otherUserCat.ID, Title: "X", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: uuidPtr(otherUserCat.ID), Title: "X", TotalAmount: 1000},
 		},
 		{
 			name: "unrelated group category",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: groupASavings.ID, CategoryID: otherGroupCat.ID, Title: "X", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: groupASavings.ID, CategoryID: uuidPtr(otherGroupCat.ID), Title: "X", TotalAmount: 1000},
 		},
 		{
 			name: "non-positive amount",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: personalCat.ID, Title: "X", TotalAmount: 0},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: uuidPtr(personalCat.ID), Title: "X", TotalAmount: 0},
 		},
 		{
 			name: "blank title",
-			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: personalCat.ID, Title: "   ", TotalAmount: 1000},
+			req:  TransferRequest{FromAccountID: personalBCA.ID, ToAccountID: personalCash.ID, CategoryID: uuidPtr(personalCat.ID), Title: "   ", TotalAmount: 1000},
 		},
 	}
 

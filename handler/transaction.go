@@ -5,6 +5,8 @@ import (
 	"catatan-keuangan/modules/transactions"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -239,6 +241,59 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
 		return
 	}
+
+	pageParam := strings.TrimSpace(c.Query("page"))
+	limitParam := strings.TrimSpace(c.Query("limit"))
+	typeParam := strings.TrimSpace(strings.ToLower(c.Query("type")))
+
+	if typeParam != "" && typeParam != "all" && typeParam != "income" && typeParam != "expense" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "type tidak valid, gunakan all, income, atau expense"})
+		return
+	}
+	if typeParam == "all" {
+		typeParam = ""
+	}
+
+	if pageParam != "" || limitParam != "" || typeParam != "" {
+		page := 1
+		if pageParam != "" {
+			parsedPage, convErr := strconv.Atoi(pageParam)
+			if convErr != nil || parsedPage < 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "page harus berupa angka >= 1"})
+				return
+			}
+			page = parsedPage
+		}
+		limit := 5
+		if limitParam != "" {
+			parsedLimit, convErr := strconv.Atoi(limitParam)
+			if convErr != nil || parsedLimit < 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "limit harus berupa angka >= 1"})
+				return
+			}
+			limit = parsedLimit
+		}
+
+		res, err := h.transactionService.GetTransactionByGroupIDPaginated(userID, groupID, startDate, endDate, typeParam, page, limit)
+		if err != nil {
+			if errors.Is(err, common.ErrForbidden) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+				return
+			}
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Gagal mengambil data transactions",
+			})
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"summary":    res.Summary,
+			"pagination": res.Pagination,
+			"data":       transactions.FormatTransactionResponses(res.Transactions),
+		})
+		return
+	}
+
 	transactionsData, err := h.transactionService.GetTransactionByGroupID(userID, groupID, startDate, endDate)
 	if err != nil {
 		if errors.Is(err, common.ErrForbidden) {
