@@ -1,0 +1,142 @@
+package handler
+
+import (
+	"bytes"
+	"catatan-keuangan/modules/common"
+	"catatan-keuangan/modules/transactions"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+type stubTxService struct {
+	gotUserID uuid.UUID
+	gotReq    transactions.TransferRequest
+	res       transactions.TransferResult
+	err       error
+}
+
+func (s *stubTxService) Create(uuid.UUID, transactions.TransactionRequest) (transactions.Transactions, error) {
+	return transactions.Transactions{}, nil
+}
+func (s *stubTxService) CreateTransfer(userID uuid.UUID, req transactions.TransferRequest) (transactions.TransferResult, error) {
+	s.gotUserID = userID
+	s.gotReq = req
+	return s.res, s.err
+}
+func (s *stubTxService) FindByID(uuid.UUID, uuid.UUID) (transactions.Transactions, error) {
+	return transactions.Transactions{}, nil
+}
+func (s *stubTxService) FindAll(uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
+	return nil, nil
+}
+func (s *stubTxService) Delete(uuid.UUID, uuid.UUID) error { return nil }
+func (s *stubTxService) Update(uuid.UUID, uuid.UUID, transactions.TransactionRequest) (transactions.Transactions, error) {
+	return transactions.Transactions{}, nil
+}
+func (s *stubTxService) GetTransactionByAccountID(uuid.UUID, uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
+	return nil, nil
+}
+func (s *stubTxService) GetTransactionByUserID(uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
+	return nil, nil
+}
+func (s *stubTxService) GetTransactionByGroupID(uuid.UUID, uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
+	return nil, nil
+}
+
+func TestCreateTransferHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	userID := uuid.New()
+	fromID := uuid.New()
+	toID := uuid.New()
+	catID := uuid.New()
+
+	svc := &stubTxService{
+		res: transactions.TransferResult{
+			ExpenseTransaction: transactions.Transactions{ID: uuid.New(), Title: "Tarikan (Transfer Out)", Type: "expense", TotalAmount: 500000, Scope: "personal"},
+			IncomeTransaction:  transactions.Transactions{ID: uuid.New(), Title: "Tarikan (Transfer In)", Type: "income", TotalAmount: 500000, Scope: "personal"},
+		},
+	}
+	h := NewTransactionHandler(svc)
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		if c.GetHeader("X-No-Auth") == "" {
+			c.Set("userID", userID.String())
+		}
+		c.Next()
+	})
+	r.POST("/transactions/transfer", h.CreateTransfer)
+
+	validPayload, _ := json.Marshal(map[string]any{
+		"from_account_id": fromID.String(),
+		"to_account_id":   toID.String(),
+		"category_id":     catID.String(),
+		"title":           "Tarikan",
+		"total_amount":    500000,
+	})
+
+	// 1. Success -> 201
+	reqOK := httptest.NewRequest(http.MethodPost, "/transactions/transfer", bytes.NewReader(validPayload))
+	reqOK.Header.Set("Content-Type", "application/json")
+	recOK := httptest.NewRecorder()
+	r.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	var resp struct {
+		Expense transactions.Transactions `json:"expense_transaction"`
+		Income  transactions.Transactions `json:"income_transaction"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json response: %v", err)
+	}
+	if resp.Expense.Type != "expense" || resp.Income.Type != "income" || svc.gotUserID != userID {
+		t.Fatalf("unexpected response/args: %+v userID=%s", resp, svc.gotUserID)
+	}
+
+	// 2. Missing auth -> 401
+	reqNoAuth := httptest.NewRequest(http.MethodPost, "/transactions/transfer", bytes.NewReader(validPayload))
+	reqNoAuth.Header.Set("Content-Type", "application/json")
+	reqNoAuth.Header.Set("X-No-Auth", "1")
+	recNoAuth := httptest.NewRecorder()
+	r.ServeHTTP(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without userID, got %d", recNoAuth.Code)
+	}
+
+	// 3. Invalid amount (<= 0) -> 400
+	badAmount, _ := json.Marshal(map[string]any{
+		"from_account_id": fromID.String(),
+		"to_account_id":   toID.String(),
+		"category_id":     catID.String(),
+		"title":           "Tarikan",
+		"total_amount":    0,
+	})
+	reqBad := httptest.NewRequest(http.MethodPost, "/transactions/transfer", bytes.NewReader(badAmount))
+	reqBad.Header.Set("Content-Type", "application/json")
+	recBad := httptest.NewRecorder()
+	r.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for amount<=0, got %d", recBad.Code)
+	}
+
+	// 4. Service errors (forbidden / not found / validation) -> 400
+	for _, svcErr := range []error{common.ErrForbidden, gorm.ErrRecordNotFound, errors.New("akun asal tidak aktif")} {
+		svc.err = svcErr
+		reqErr := httptest.NewRequest(http.MethodPost, "/transactions/transfer", bytes.NewReader(validPayload))
+		reqErr.Header.Set("Content-Type", "application/json")
+		recErr := httptest.NewRecorder()
+		r.ServeHTTP(recErr, reqErr)
+		if recErr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %v, got %d", svcErr, recErr.Code)
+		}
+	}
+}

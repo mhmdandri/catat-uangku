@@ -7,6 +7,9 @@ import (
 	"catatan-keuangan/modules/common"
 	transactionlines "catatan-keuangan/modules/transaction_lines"
 	"errors"
+	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,8 +18,14 @@ import (
 
 var ErrTransactionsNotFound = errors.New("transactions not found")
 
+type TransferResult struct {
+	ExpenseTransaction Transactions `json:"expense_transaction"`
+	IncomeTransaction  Transactions `json:"income_transaction"`
+}
+
 type Service interface {
 	Create(userID uuid.UUID, transactionReq TransactionRequest) (Transactions, error)
+	CreateTransfer(userID uuid.UUID, req TransferRequest) (TransferResult, error)
 	FindByID(userID, ID uuid.UUID) (Transactions, error)
 	FindAll(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	Delete(userID, ID uuid.UUID) error
@@ -29,13 +38,15 @@ type service struct {
 	repository        Repository
 	db                *gorm.DB
 	attachmentService attachments.Service
+	categoryRepo      categories.Repository
 }
 
-func NewService(repository Repository, db *gorm.DB, attachmentSvc attachments.Service) *service {
+func NewService(repository Repository, db *gorm.DB, attachmentSvc attachments.Service, categoryRepo categories.Repository) *service {
 	return &service{
 		repository:        repository,
 		db:                db,
 		attachmentService: attachmentSvc,
+		categoryRepo:      categoryRepo,
 	}
 }
 
@@ -386,4 +397,203 @@ func (s *service) ensureTransactionAccess(tx *gorm.DB, transaction Transactions,
 	default:
 		return common.ErrForbidden
 	}
+}
+
+type transferLegParams struct {
+	groupID     *uuid.UUID
+	categoryID  uuid.UUID
+	userID      uuid.UUID
+	accountID   uuid.UUID
+	title       string
+	date        time.Time
+	txType      string
+	amount      float64
+	scope       string
+	description *string
+}
+
+func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (TransferResult, error) {
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return TransferResult{}, errors.New("judul transfer wajib diisi")
+	}
+	if req.TotalAmount <= 0 || math.IsNaN(req.TotalAmount) || math.IsInf(req.TotalAmount, 0) {
+		return TransferResult{}, errors.New("total_amount harus lebih besar dari 0")
+	}
+	if req.FromAccountID == req.ToAccountID {
+		return TransferResult{}, errors.New("akun asal dan tujuan tidak boleh sama")
+	}
+
+	var result TransferResult
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		fromAcc, err := s.getAccountForUser(tx, req.FromAccountID, userID)
+		if err != nil {
+			return err
+		}
+		if !fromAcc.IsActive {
+			return errors.New("akun asal tidak aktif")
+		}
+
+		toAcc, err := s.getAccountForUser(tx, req.ToAccountID, userID)
+		if err != nil {
+			return err
+		}
+		if !toAcc.IsActive {
+			return errors.New("akun tujuan tidak aktif")
+		}
+
+		if fromAcc.ID == toAcc.ID {
+			return errors.New("akun asal dan tujuan tidak boleh sama")
+		}
+
+		allowedGroupIDs := make([]uuid.UUID, 0, 2)
+		if fromAcc.GroupID != nil {
+			if err := common.EnsureGroupMember(tx, *fromAcc.GroupID, userID); err != nil {
+				return err
+			}
+			allowedGroupIDs = append(allowedGroupIDs, *fromAcc.GroupID)
+		}
+		if toAcc.GroupID != nil {
+			if err := common.EnsureGroupMember(tx, *toAcc.GroupID, userID); err != nil {
+				return err
+			}
+			allowedGroupIDs = append(allowedGroupIDs, *toAcc.GroupID)
+		}
+
+		if err := s.ensureCategoryAccessAnyGroup(tx, req.CategoryID, userID, allowedGroupIDs); err != nil {
+			return err
+		}
+
+		date := time.Now()
+		if req.Date != nil {
+			date = *req.Date
+		}
+
+		expenseDesc := buildTransferDescription(req.Description, "Transfer ke "+toAcc.Name)
+		expenseTx, err := createTransferLeg(tx, transferLegParams{
+			groupID:     fromAcc.GroupID,
+			categoryID:  req.CategoryID,
+			userID:      userID,
+			accountID:   req.FromAccountID,
+			title:       title + " (Transfer Out)",
+			date:        date,
+			txType:      "expense",
+			amount:      req.TotalAmount,
+			scope:       fromAcc.Scope,
+			description: expenseDesc,
+		})
+		if err != nil {
+			return err
+		}
+
+		incomeDesc := buildTransferDescription(req.Description, "Transfer dari "+fromAcc.Name)
+		incomeTx, err := createTransferLeg(tx, transferLegParams{
+			groupID:     toAcc.GroupID,
+			categoryID:  req.CategoryID,
+			userID:      userID,
+			accountID:   req.ToAccountID,
+			title:       title + " (Transfer In)",
+			date:        date,
+			txType:      "income",
+			amount:      req.TotalAmount,
+			scope:       toAcc.Scope,
+			description: incomeDesc,
+		})
+		if err != nil {
+			return err
+		}
+
+		result = TransferResult{
+			ExpenseTransaction: expenseTx,
+			IncomeTransaction:  incomeTx,
+		}
+		return nil
+	})
+	return result, err
+}
+
+func createTransferLeg(tx *gorm.DB, p transferLegParams) (Transactions, error) {
+	trx := Transactions{
+		GroupID:         p.groupID,
+		CategoryID:      p.categoryID,
+		CreatedByUserID: p.userID,
+		Title:           p.title,
+		Date:            p.date,
+		Type:            p.txType,
+		TotalAmount:     p.amount,
+		Scope:           p.scope,
+		Description:     p.description,
+	}
+	created, err := NewRepository(tx).Create(trx)
+	if err != nil {
+		return Transactions{}, err
+	}
+
+	var debit, credit float64
+	if p.txType == "expense" {
+		debit = p.amount
+	} else {
+		credit = p.amount
+	}
+
+	line := transactionlines.TransactionLine{
+		TransactionID: created.ID,
+		AccountID:     p.accountID,
+		Debit:         debit,
+		Credit:        credit,
+		Note:          p.description,
+	}
+	if err := tx.Create(&line).Error; err != nil {
+		return Transactions{}, err
+	}
+
+	if err := tx.
+		Preload("Category").
+		Preload("TransactionLines").
+		Preload("TransactionLines.Accounts").
+		Preload("Attachments").
+		First(&created, "id = ?", created.ID).Error; err != nil {
+		return Transactions{}, err
+	}
+	return created, nil
+}
+
+func (s *service) ensureCategoryAccessAnyGroup(tx *gorm.DB, categoryID, userID uuid.UUID, groupIDs []uuid.UUID) error {
+	var cat categories.Category
+	var err error
+	if s.categoryRepo != nil {
+		cat, err = s.categoryRepo.FindByID(tx, categoryID)
+	} else {
+		err = tx.First(&cat, "id = ?", categoryID).Error
+	}
+	if err != nil {
+		return err
+	}
+
+	if cat.GroupID == nil && cat.OwnerUserID == nil {
+		return nil
+	}
+	if cat.GroupID == nil && cat.OwnerUserID != nil && *cat.OwnerUserID == userID {
+		return nil
+	}
+	if cat.GroupID != nil {
+		for _, gid := range groupIDs {
+			if *cat.GroupID == gid {
+				return common.EnsureGroupMember(tx, *cat.GroupID, userID)
+			}
+		}
+	}
+	return errors.New("kategori tidak dapat diakses untuk transfer ini")
+}
+
+func buildTransferDescription(userDesc *string, reference string) *string {
+	if userDesc != nil {
+		trimmed := strings.TrimSpace(*userDesc)
+		if trimmed != "" {
+			combined := fmt.Sprintf("%s (%s)", trimmed, reference)
+			return &combined
+		}
+	}
+	ref := reference
+	return &ref
 }

@@ -1,10 +1,14 @@
 package categories
 
-import "gorm.io/gorm"
+import (
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
 
 type Repository interface {
 	Create(category Category) (Category, error)
 	GetAllCategories() ([]Category, error)
+	FindByID(tx *gorm.DB, id uuid.UUID) (Category, error)
 }
 
 type repository struct {
@@ -24,4 +28,14 @@ func (r *repository) GetAllCategories() ([]Category, error) {
 	var categories []Category
 	err := r.db.Find(&categories).Error
 	return categories, err
+}
+
+func (r *repository) FindByID(tx *gorm.DB, id uuid.UUID) (Category, error) {
+	db := tx
+	if db == nil {
+		db = r.db
+	}
+	var category Category
+	err := db.First(&category, "id = ?", id).Error
+	return category, err
 }
