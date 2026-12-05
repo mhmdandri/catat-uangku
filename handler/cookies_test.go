@@ -68,3 +68,31 @@ func TestSetAuthCookieSameSiteNoneFallsBackWhenInsecure(t *testing.T) {
 		t.Fatalf("expected empty domain when CookieDomain is unset, got %q", cookies[0].Domain)
 	}
 }
+
+func TestSetAuthCookieDefaultsToLaxWhenSecureUnsetSameSite(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevCfg := config.Cfg
+	t.Cleanup(func() { config.Cfg = prevCfg })
+
+	config.Cfg = &config.Config{
+		AppEnv:         "production",
+		CookieDomain:   "",
+		CookieSecure:   true,
+		CookieSameSite: "",
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	setAuthCookie(c, "refresh_token", "tok", 3600)
+
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 cookie, got %d", len(cookies))
+	}
+	if cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected SameSiteLaxMode default even when CookieSecure=true, got %v", cookies[0].SameSite)
+	}
+	if !cookies[0].Secure || !cookies[0].HttpOnly {
+		t.Fatalf("expected Secure=true and HttpOnly=true, got Secure=%v HttpOnly=%v", cookies[0].Secure, cookies[0].HttpOnly)
+	}
+}

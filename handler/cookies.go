@@ -57,9 +57,6 @@ func cookieSameSite() http.SameSite {
 		return http.SameSiteLaxMode
 	}
 
-	if cookieSecure() {
-		return http.SameSiteNoneMode
-	}
 	return http.SameSiteLaxMode
 }
 
