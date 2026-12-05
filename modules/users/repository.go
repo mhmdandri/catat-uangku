@@ -38,7 +38,7 @@ func (r *repository) FindByID(ID uuid.UUID) (User, error) {
 
 func (r *repository) FindByEmail(email string) (User, error) {
 	var user User
-	err := r.db.Preload("Profile").First(&user, "email = ?", email).Error
+	err := r.db.Preload("Profile").First(&user, "LOWER(email) = LOWER(?)", email).Error
 	return user, err
 }
 
