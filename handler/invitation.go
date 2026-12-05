@@ -84,17 +84,7 @@ func (h *invitationHandler) AcceptInvitationGroupHandler(c *gin.Context) {
 	}
 	acceptedInvitation, err := h.invitationService.AcceptInvitationGroup(userID, tokenRequest)
 	if err != nil {
-		if errors.Is(err, common.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "undangan bukan untuk akun email Anda"})
-			return
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		writeInvitationActionError(c, err, "undangan bukan untuk akun email Anda")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -126,15 +116,7 @@ func (h *invitationHandler) DeclineInvitationGroupHandler(c *gin.Context) {
 	}
 	declined, err := h.invitationService.DeclineInvitationGroup(userID, req.Token)
 	if err != nil {
-		if errors.Is(err, common.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "undangan bukan untuk akun email Anda"})
-			return
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeInvitationActionError(c, err, "undangan bukan untuk akun email Anda")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": declined})
@@ -162,18 +144,28 @@ func (h *invitationHandler) RevokeInvitationHandler(c *gin.Context) {
 		return
 	}
 	if err := h.invitationService.RevokeInvitation(userID, id); err != nil {
-		if errors.Is(err, common.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
-			return
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeInvitationActionError(c, err, "akses tidak diizinkan")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Undangan berhasil dibatalkan"})
+}
+
+func writeInvitationActionError(c *gin.Context, err error, forbiddenMsg string) {
+	if errors.Is(err, common.ErrForbidden) {
+		c.JSON(http.StatusForbidden, gin.H{"error": forbiddenMsg})
+		return
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "undangan tidak ditemukan"})
+		return
+	}
+	if errors.Is(err, invitations.ErrInvitationNotPendingOrExpired) ||
+		errors.Is(err, invitations.ErrInvitationNotPending) ||
+		errors.Is(err, invitations.ErrAlreadyGroupMember) {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 }
 
 // GetPendingInvitationsForUserHandler godoc

@@ -1,12 +1,22 @@
 package invitations
 
 import (
+	"catatan-keuangan/modules/common"
 	groupmembers "catatan-keuangan/modules/group_members"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+)
+
+var (
+	// ErrInvitationNotPendingOrExpired returned when a pending invitation was concurrently modified or expired.
+	ErrInvitationNotPendingOrExpired = errors.New("undangan tidak dalam status pending atau sudah kadaluarsa")
+	// ErrInvitationNotPending returned when an invitation is no longer pending.
+	ErrInvitationNotPending = errors.New("undangan tidak dalam status pending")
+	// ErrAlreadyGroupMember returned when the user is already an active member of the target group.
+	ErrAlreadyGroupMember = errors.New("user already joined this group")
 )
 
 type Repository interface {
@@ -17,7 +27,8 @@ type Repository interface {
 	FindActivePendingByGroupAndEmail(groupID uuid.UUID, email string) (Invitation, error)
 	FindPendingByEmail(email string) ([]PendingInvitationResponse, error)
 	FindPendingByGroupID(groupID uuid.UUID) ([]Invitation, error)
-	UpdateStatus(id uuid.UUID, status string) (Invitation, error)
+	UpdateStatusIfPending(id uuid.UUID, status string, requireNotExpired bool) (Invitation, error)
+	EnsureGroupAdmin(groupID, userID uuid.UUID) error
 	IsUserAlreadyMember(groupID, userID uuid.UUID) (bool, error)
 	IsEmailAlreadyMember(groupID uuid.UUID, email string) (bool, error)
 	GetUserEmailByID(userID uuid.UUID) (string, error)
@@ -37,13 +48,25 @@ func (r *repository) SendInvitationGroup(invitation Invitation) (Invitation, err
 }
 
 func (r *repository) AcceptInvitationGroup(invitation Invitation, member groupmembers.GroupMember) (Invitation, error) {
+	var accepted Invitation
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(&invitation).Error; err != nil {
-			return err
+		now := time.Now()
+		res := tx.Model(&Invitation{}).
+			Where("id = ? AND status = ? AND expired_at > ?", invitation.ID, "pending", now).
+			Update("status", "accepted")
+		if res.Error != nil {
+			return res.Error
 		}
+		if res.RowsAffected == 0 {
+			return ErrInvitationNotPendingOrExpired
+		}
+
 		var existing groupmembers.GroupMember
 		err := tx.Where("group_id = ? AND user_id = ?", member.GroupID, member.UserID).First(&existing).Error
 		if err == nil {
+			if existing.IsActive {
+				return ErrAlreadyGroupMember
+			}
 			if updateErr := tx.Model(&groupmembers.GroupMember{}).
 				Where("id = ?", existing.ID).
 				Updates(map[string]interface{}{
@@ -53,17 +76,15 @@ func (r *repository) AcceptInvitationGroup(invitation Invitation, member groupme
 				}).Error; updateErr != nil {
 				return updateErr
 			}
-			return nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		} else if err := tx.Create(&member).Error; err != nil {
 			return err
 		}
-		if err := tx.Create(&member).Error; err != nil {
-			return err
-		}
-		return nil
+
+		return tx.Where("id = ?", invitation.ID).First(&accepted).Error
 	})
-	return invitation, err
+	return accepted, err
 }
 
 func (r *repository) FindByID(id uuid.UUID) (Invitation, error) {
@@ -107,13 +128,30 @@ func (r *repository) FindPendingByGroupID(groupID uuid.UUID) ([]Invitation, erro
 	return list, err
 }
 
-func (r *repository) UpdateStatus(id uuid.UUID, status string) (Invitation, error) {
+func (r *repository) UpdateStatusIfPending(id uuid.UUID, status string, requireNotExpired bool) (Invitation, error) {
 	var invitation Invitation
-	if err := r.db.Model(&Invitation{}).Where("id = ?", id).Update("status", status).Error; err != nil {
-		return Invitation{}, err
-	}
-	err := r.db.Where("id = ?", id).First(&invitation).Error
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&Invitation{}).Where("id = ? AND status = ?", id, "pending")
+		if requireNotExpired {
+			q = q.Where("expired_at > ?", time.Now())
+		}
+		res := q.Update("status", status)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			if requireNotExpired {
+				return ErrInvitationNotPendingOrExpired
+			}
+			return ErrInvitationNotPending
+		}
+		return tx.Where("id = ?", id).First(&invitation).Error
+	})
 	return invitation, err
+}
+
+func (r *repository) EnsureGroupAdmin(groupID, userID uuid.UUID) error {
+	return common.EnsureGroupAdmin(r.db, groupID, userID)
 }
 
 func (r *repository) IsUserAlreadyMember(groupID, userID uuid.UUID) (bool, error) {

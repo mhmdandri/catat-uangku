@@ -93,10 +93,9 @@ func (s *service) AcceptInvitationGroup(userID uuid.UUID, acceptRequest AcceptIn
 		return Invitation{}, err
 	}
 	if memberExists {
-		return Invitation{}, errors.New("user already joined this group")
+		return Invitation{}, ErrAlreadyGroupMember
 	}
 
-	invitation.Status = "accepted"
 	member := groupmembers.GroupMember{
 		GroupID:  invitation.GroupID,
 		UserID:   userID,
@@ -126,7 +125,7 @@ func (s *service) DeclineInvitationGroup(userID uuid.UUID, rawToken string) (Inv
 		return Invitation{}, err
 	}
 
-	return s.repository.UpdateStatus(invitation.ID, "declined")
+	return s.repository.UpdateStatusIfPending(invitation.ID, "declined", true)
 }
 
 func (s *service) RevokeInvitation(userID, invitationID uuid.UUID) error {
@@ -134,13 +133,13 @@ func (s *service) RevokeInvitation(userID, invitationID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if err := common.EnsureGroupAdmin(s.db, invitation.GroupID, userID); err != nil {
+	if err := s.repository.EnsureGroupAdmin(invitation.GroupID, userID); err != nil {
 		return err
 	}
 	if invitation.Status != "pending" {
-		return errors.New("undangan tidak dalam status pending")
+		return ErrInvitationNotPending
 	}
-	_, err = s.repository.UpdateStatus(invitation.ID, "revoked")
+	_, err = s.repository.UpdateStatusIfPending(invitation.ID, "revoked", false)
 	return err
 }
 
