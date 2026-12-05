@@ -226,6 +226,70 @@ func (h *transactionHandler) GetTransactionsByAccountID(c *gin.Context) {
 	})
 }
 
+type transactionListQuery struct {
+	txType      string
+	search      string
+	page        int
+	limit       int
+	isPaginated bool
+}
+
+func parseTransactionListQuery(c *gin.Context, allowSearch bool) (transactionListQuery, bool) {
+	pageParam := strings.TrimSpace(c.Query("page"))
+	limitParam := strings.TrimSpace(c.Query("limit"))
+	typeParam := strings.TrimSpace(strings.ToLower(c.Query("type")))
+	searchParam := ""
+	if allowSearch {
+		searchParam = strings.TrimSpace(c.Query("q"))
+	}
+
+	if typeParam != "" && typeParam != "all" && typeParam != "income" && typeParam != "expense" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "type tidak valid, gunakan all, income, atau expense"})
+		return transactionListQuery{}, false
+	}
+	if typeParam == "all" {
+		typeParam = ""
+	}
+
+	isPaginated := pageParam != "" || limitParam != "" || typeParam != "" || searchParam != ""
+	page := 1
+	limit := 5
+	if isPaginated {
+		if pageParam != "" {
+			parsedPage, convErr := strconv.Atoi(pageParam)
+			if convErr != nil || parsedPage < 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "page harus berupa angka >= 1"})
+				return transactionListQuery{}, false
+			}
+			page = parsedPage
+		}
+		if limitParam != "" {
+			parsedLimit, convErr := strconv.Atoi(limitParam)
+			if convErr != nil || parsedLimit < 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "limit harus berupa angka >= 1"})
+				return transactionListQuery{}, false
+			}
+			limit = parsedLimit
+		}
+	}
+
+	return transactionListQuery{
+		txType:      typeParam,
+		search:      searchParam,
+		page:        page,
+		limit:       limit,
+		isPaginated: isPaginated,
+	}, true
+}
+
+func writePaginatedTransactionsResponse(c *gin.Context, res transactions.PaginatedGroupTransactionsResult) {
+	c.JSON(http.StatusOK, gin.H{
+		"summary":    res.Summary,
+		"pagination": res.Pagination,
+		"data":       transactions.FormatTransactionResponses(res.Transactions),
+	})
+}
+
 func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 	startDate, endDate, err := parseDateRange(c)
 	if err != nil {
@@ -242,39 +306,12 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 		return
 	}
 
-	pageParam := strings.TrimSpace(c.Query("page"))
-	limitParam := strings.TrimSpace(c.Query("limit"))
-	typeParam := strings.TrimSpace(strings.ToLower(c.Query("type")))
-
-	if typeParam != "" && typeParam != "all" && typeParam != "income" && typeParam != "expense" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "type tidak valid, gunakan all, income, atau expense"})
+	listQuery, valid := parseTransactionListQuery(c, false)
+	if !valid {
 		return
 	}
-	if typeParam == "all" {
-		typeParam = ""
-	}
-
-	if pageParam != "" || limitParam != "" || typeParam != "" {
-		page := 1
-		if pageParam != "" {
-			parsedPage, convErr := strconv.Atoi(pageParam)
-			if convErr != nil || parsedPage < 1 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "page harus berupa angka >= 1"})
-				return
-			}
-			page = parsedPage
-		}
-		limit := 5
-		if limitParam != "" {
-			parsedLimit, convErr := strconv.Atoi(limitParam)
-			if convErr != nil || parsedLimit < 1 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "limit harus berupa angka >= 1"})
-				return
-			}
-			limit = parsedLimit
-		}
-
-		res, err := h.transactionService.GetTransactionByGroupIDPaginated(userID, groupID, startDate, endDate, typeParam, page, limit)
+	if listQuery.isPaginated {
+		res, err := h.transactionService.GetTransactionByGroupIDPaginated(userID, groupID, startDate, endDate, listQuery.txType, listQuery.page, listQuery.limit)
 		if err != nil {
 			if errors.Is(err, common.ErrForbidden) {
 				c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
@@ -285,12 +322,7 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 			})
 			return
 		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"summary":    res.Summary,
-			"pagination": res.Pagination,
-			"data":       transactions.FormatTransactionResponses(res.Transactions),
-		})
+		writePaginatedTransactionsResponse(c, res)
 		return
 	}
 
@@ -345,6 +377,23 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
 		return
 	}
+
+	listQuery, valid := parseTransactionListQuery(c, true)
+	if !valid {
+		return
+	}
+	if listQuery.isPaginated {
+		res, err := h.transactionService.GetTransactionByUserIDPaginated(requesterID, startDate, endDate, listQuery.txType, listQuery.search, listQuery.page, listQuery.limit)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Gagal mengambil data transactions",
+			})
+			return
+		}
+		writePaginatedTransactionsResponse(c, res)
+		return
+	}
+
 	transactionsData, err := h.transactionService.GetTransactionByUserID(requesterID, startDate, endDate)
 	if err != nil {
 		if errors.Is(err, transactions.ErrTransactionsNotFound) {

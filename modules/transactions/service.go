@@ -38,6 +38,7 @@ type Service interface {
 	Update(userID, ID uuid.UUID, transactionReq TransactionRequest) (Transactions, error)
 	GetTransactionByAccountID(userID, accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
+	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error)
 }
@@ -291,10 +292,7 @@ func (s *service) GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, 
 	return transactions, nil
 }
 
-func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error) {
-	if err := common.EnsureGroupMember(s.db, groupID, userID); err != nil {
-		return PaginatedGroupTransactionsResult{}, err
-	}
+func normalizePagination(page, limit int) (int, int) {
 	if page < 1 {
 		page = 1
 	}
@@ -304,17 +302,14 @@ func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, st
 	if limit > 100 {
 		limit = 100
 	}
+	return page, limit
+}
 
-	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, page, limit)
-	if err != nil {
-		return PaginatedGroupTransactionsResult{}, err
-	}
-
+func buildPaginatedResult(items []Transactions, summary TransactionSummary, totalItems int64, page, limit int) PaginatedGroupTransactionsResult {
 	totalPages := 0
 	if totalItems > 0 {
 		totalPages = int((totalItems + int64(limit) - 1) / int64(limit))
 	}
-
 	return PaginatedGroupTransactionsResult{
 		Transactions: items,
 		Summary:      summary,
@@ -324,7 +319,20 @@ func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, st
 			TotalItems: totalItems,
 			TotalPages: totalPages,
 		},
-	}, nil
+	}
+}
+
+func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error) {
+	if err := common.EnsureGroupMember(s.db, groupID, userID); err != nil {
+		return PaginatedGroupTransactionsResult{}, err
+	}
+	page, limit = normalizePagination(page, limit)
+
+	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, page, limit)
+	if err != nil {
+		return PaginatedGroupTransactionsResult{}, err
+	}
+	return buildPaginatedResult(items, summary, totalItems, page, limit), nil
 }
 
 func (s *service) GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
@@ -333,6 +341,15 @@ func (s *service) GetTransactionByUserID(userID uuid.UUID, startDate, endDate ti
 		return nil, err
 	}
 	return transactions, nil
+}
+
+func (s *service) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error) {
+	page, limit = normalizePagination(page, limit)
+	items, summary, totalItems, err := s.repository.GetTransactionByUserIDPaginated(userID, startDate, endDate, txType, search, page, limit)
+	if err != nil {
+		return PaginatedGroupTransactionsResult{}, err
+	}
+	return buildPaginatedResult(items, summary, totalItems, page, limit), nil
 }
 
 func (s *service) resolveGroupID(tx *gorm.DB, scope string, groupID *uuid.UUID) (*uuid.UUID, error) {

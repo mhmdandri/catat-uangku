@@ -116,3 +116,49 @@ func TestGetTransactionsByGroupIDPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestGetTransactionByUserIDPagination(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	userID := uuid.New()
+
+	svc := &stubTxService{
+		paginatedRes: transactions.PaginatedGroupTransactionsResult{
+			Transactions: []transactions.Transactions{
+				{ID: uuid.New(), Title: "Kopi", Type: "expense", TotalAmount: 25000, Scope: "personal", Date: time.Now()},
+			},
+			Summary: transactions.TransactionSummary{TotalCount: 9, TotalIncome: 500000, TotalExpense: 125000},
+			Pagination: transactions.TransactionPagination{
+				Page:       1,
+				Limit:      5,
+				TotalItems: 2,
+				TotalPages: 1,
+			},
+		},
+	}
+	h := NewTransactionHandler(svc)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", userID.String())
+		c.Next()
+	})
+	r.GET("/transactions/user/:id", h.GetTransactionByUserID)
+
+	req := httptest.NewRequest(http.MethodGet, "/transactions/user/"+userID.String()+"?page=1&limit=5&type=expense&q=kopi", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.gotUserID != userID || svc.gotUserPage != 1 || svc.gotUserLimit != 5 || svc.gotUserType != "expense" || svc.gotUserSearch != "kopi" {
+		t.Fatalf("unexpected forwarded user params: user=%s page=%d limit=%d type=%q q=%q", svc.gotUserID, svc.gotUserPage, svc.gotUserLimit, svc.gotUserType, svc.gotUserSearch)
+	}
+
+	// Cross-user access must still return 403
+	otherReq := httptest.NewRequest(http.MethodGet, "/transactions/user/"+uuid.New().String()+"?page=1&limit=5", nil)
+	otherRec := httptest.NewRecorder()
+	r.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-user query, got %d", otherRec.Code)
+	}
+}
