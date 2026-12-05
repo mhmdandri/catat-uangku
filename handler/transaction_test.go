@@ -2,12 +2,15 @@ package handler
 
 import (
 	"catatan-keuangan/modules/common"
+	"catatan-keuangan/modules/transactions"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func TestParseDateRangeUsesAsiaJakartaAcrossLocalTZ(t *testing.T) {
@@ -46,6 +49,70 @@ func TestParseDateRangeUsesAsiaJakartaAcrossLocalTZ(t *testing.T) {
 		}
 		if fStart.Location().String() != common.JakartaLocation().String() {
 			t.Fatalf("expected Asia/Jakarta location, got %s", fStart.Location())
+		}
+	}
+}
+
+func TestGetTransactionsByGroupIDPagination(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	userID := uuid.New()
+	groupID := uuid.New()
+
+	svc := &stubTxService{
+		paginatedRes: transactions.PaginatedGroupTransactionsResult{
+			Transactions: []transactions.Transactions{
+				{ID: uuid.New(), Title: "Belanja", Type: "expense", TotalAmount: 50000, Scope: "group", Date: time.Now()},
+			},
+			Summary: transactions.TransactionSummary{TotalCount: 12, TotalIncome: 200000, TotalExpense: 150000},
+			Pagination: transactions.TransactionPagination{
+				Page:       2,
+				Limit:      5,
+				TotalItems: 7,
+				TotalPages: 2,
+			},
+		},
+	}
+	h := NewTransactionHandler(svc)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", userID.String())
+		c.Next()
+	})
+	r.GET("/transactions/group/:id", h.GetTransactionsByGroupID)
+
+	req := httptest.NewRequest(http.MethodGet, "/transactions/group/"+groupID.String()+"?page=2&limit=5&type=expense", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.gotGroupID != groupID || svc.gotGroupPage != 2 || svc.gotGroupLimit != 5 || svc.gotGroupType != "expense" {
+		t.Fatalf("unexpected forwarded params: group=%s page=%d limit=%d type=%q", svc.gotGroupID, svc.gotGroupPage, svc.gotGroupLimit, svc.gotGroupType)
+	}
+
+	var body struct {
+		Summary    transactions.TransactionSummary    `json:"summary"`
+		Pagination transactions.TransactionPagination `json:"pagination"`
+		Data       []transactions.TransactionResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if body.Pagination.Page != 2 || body.Pagination.Limit != 5 || body.Pagination.TotalItems != 7 || body.Pagination.TotalPages != 2 {
+		t.Fatalf("unexpected pagination payload: %+v", body.Pagination)
+	}
+	if body.Summary.TotalCount != 12 || len(body.Data) != 1 {
+		t.Fatalf("unexpected summary/data: summary=%+v dataLen=%d", body.Summary, len(body.Data))
+	}
+
+	// Invalid query params must return 400
+	for _, badQuery := range []string{"?page=0", "?limit=-1", "?type=transfer"} {
+		badReq := httptest.NewRequest(http.MethodGet, "/transactions/group/"+groupID.String()+badQuery, nil)
+		badRec := httptest.NewRecorder()
+		r.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", badQuery, badRec.Code)
 		}
 	}
 }

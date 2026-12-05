@@ -31,6 +31,13 @@ type TransactionSummary struct {
 	TotalExpense float64 `json:"totalExpense"`
 }
 
+type TransactionPagination struct {
+	Page       int   `json:"page"`
+	Limit      int   `json:"limit"`
+	TotalItems int64 `json:"total_items"`
+	TotalPages int   `json:"total_pages"`
+}
+
 func FormatTransactionResponse(t Transactions) TransactionResponse {
 	return TransactionResponse{
 		ID:               t.ID,

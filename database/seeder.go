@@ -115,9 +115,15 @@ func seedCategories(db *gorm.DB) {
 			Color: stringPtr("#6B7280"),
 			Icon:  "MoreHorizontal",
 		},
+		{
+			Name:  "Transfer",
+			Type:  "expense",
+			Color: stringPtr("#10B981"),
+			Icon:  "ArrowRightLeft",
+		},
 	}
 	for _, category := range categories {
-		if err := db.Where("name = ? AND type = ?", category.Name, category.Type).
+		if err := db.Where("name = ? AND type = ? AND owner_user_id IS NULL AND group_id IS NULL", category.Name, category.Type).
 			FirstOrCreate(&category).Error; err != nil {
 			log.Printf("gagal membuat kategori %s: %v\n", category.Name, err)
 		}

@@ -16,6 +16,7 @@ type Repository interface {
 	GetTransactionByAccountID(accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
+	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 }
 
 type repository struct {
@@ -93,6 +94,63 @@ func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDa
 			Find(&transactions).Error
 		return transactions, err
 	}
+}
+
+func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	type groupSummaryRow struct {
+		Type        string
+		Count       int64
+		TotalAmount float64
+	}
+	var summaryRows []groupSummaryRow
+	if err := r.db.Model(&Transactions{}).
+		Select("type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN type = 'expense' THEN ABS(total_amount) ELSE total_amount END), 0) AS total_amount").
+		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate).
+		Group("type").
+		Scan(&summaryRows).Error; err != nil {
+		return nil, TransactionSummary{}, 0, err
+	}
+
+	var summary TransactionSummary
+	var filteredCount int64
+	for _, row := range summaryRows {
+		summary.TotalCount += row.Count
+		switch row.Type {
+		case "income":
+			summary.TotalIncome += row.TotalAmount
+		case "expense":
+			summary.TotalExpense += row.TotalAmount
+		}
+		if txType == row.Type {
+			filteredCount = row.Count
+		}
+	}
+	if txType != "income" && txType != "expense" {
+		filteredCount = summary.TotalCount
+	}
+
+	var transactions []Transactions
+	query := r.db.
+		Preload("Category").
+		Preload("TransactionLines").
+		Preload("TransactionLines.Accounts").
+		Preload("Attachments").
+		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate)
+	if txType == "income" || txType == "expense" {
+		query = query.Where("type = ?", txType)
+	}
+
+	offset := (page - 1) * limit
+	err := query.
+		Order("date DESC, created_at DESC").
+		Limit(limit).
+		Offset(offset).
+		Find(&transactions).Error
+	if err != nil {
+		return nil, TransactionSummary{}, 0, err
+	}
+
+	return transactions, summary, filteredCount, nil
 }
 
 func (r *repository) GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
