@@ -360,12 +360,16 @@ func (h *transactionHandler) UpdateTransaction(c *gin.Context) {
 }
 
 func parseDateRange(c *gin.Context) (time.Time, time.Time, error) {
+	return parseDateRangeAt(c, time.Now())
+}
+
+func parseDateRangeAt(c *gin.Context, now time.Time) (time.Time, time.Time, error) {
+	loc := common.JakartaLocation()
 	startParam := c.Query("start_date")
 	endParam := c.Query("end_date")
 	if startParam == "" && endParam == "" {
-		now := time.Now().In(time.Local)
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
-		return start, start.AddDate(0, 1, 0), nil
+		start, end := common.MonthBoundsJakarta(now)
+		return start, end, nil
 	}
 	if startParam == "" {
 		startParam = endParam
@@ -373,18 +377,18 @@ func parseDateRange(c *gin.Context) (time.Time, time.Time, error) {
 	if endParam == "" {
 		endParam = startParam
 	}
-	startDate, err := time.ParseInLocation("2006-01-02", startParam, time.Local)
+	startDate, err := time.ParseInLocation("2006-01-02", startParam, loc)
 	if err != nil {
 		return time.Time{}, time.Time{}, errors.New("start_date tidak valid, gunakan YYYY-MM-DD")
 	}
-	endDate, err := time.ParseInLocation("2006-01-02", endParam, time.Local)
+	endDate, err := time.ParseInLocation("2006-01-02", endParam, loc)
 	if err != nil {
 		return time.Time{}, time.Time{}, errors.New("end_date tidak valid, gunakan YYYY-MM-DD")
 	}
 	if endDate.Before(startDate) {
 		return time.Time{}, time.Time{}, errors.New("end_date tidak boleh sebelum start_date")
 	}
-	start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.Local)
-	end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, 1)
+	start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, loc)
+	end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
 	return start, end, nil
 }

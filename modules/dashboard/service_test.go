@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/transactions"
 	"testing"
 	"time"
 
@@ -82,5 +84,86 @@ func TestFormatCategoryExpensesDefaults(t *testing.T) {
 	}
 	if points[0].CategoryID != catID.String() || points[0].Amount != 450000 {
 		t.Fatalf("unexpected formatted category point: %+v", points[0])
+	}
+}
+
+type stubDashRepo struct {
+	metricsStart  time.Time
+	metricsEnd    time.Time
+	categoryStart time.Time
+	categoryEnd   time.Time
+	metrics       []TransactionMetricRow
+}
+
+func (r *stubDashRepo) GetTransactionMetrics(_ uuid.UUID, startDate, endDate time.Time) ([]TransactionMetricRow, error) {
+	r.metricsStart = startDate
+	r.metricsEnd = endDate
+	return r.metrics, nil
+}
+
+func (r *stubDashRepo) GetExpenseByCategory(_ uuid.UUID, startDate, endDate time.Time) ([]CategoryExpenseRow, error) {
+	r.categoryStart = startDate
+	r.categoryEnd = endDate
+	return nil, nil
+}
+
+func (r *stubDashRepo) GetRecentTransactions(uuid.UUID, int) ([]transactions.Transactions, error) {
+	return nil, nil
+}
+
+type stubDashAccountRepo struct{}
+
+func (r *stubDashAccountRepo) Create(a accounts.Account) (accounts.Account, error) { return a, nil }
+func (r *stubDashAccountRepo) Update(a accounts.Account) (accounts.Account, error) { return a, nil }
+func (r *stubDashAccountRepo) FindByID(uuid.UUID) (accounts.Account, error) {
+	return accounts.Account{}, nil
+}
+func (r *stubDashAccountRepo) Delete(a accounts.Account) (accounts.Account, error) { return a, nil }
+func (r *stubDashAccountRepo) FindByUserID(uuid.UUID) ([]accounts.Account, error) {
+	return nil, nil
+}
+
+func TestGetSummaryMonthBoundaryAcrossUTCAndJakarta(t *testing.T) {
+	prevLocal := time.Local
+	t.Cleanup(func() { time.Local = prevLocal })
+
+	// 2026-03-31 18:00 UTC == 2026-04-01 01:00 Asia/Jakarta (already April in WIB!)
+	edgeInstant := time.Date(2026, time.March, 31, 18, 0, 0, 0, time.UTC)
+
+	runInLoc := func(loc *time.Location) (time.Time, time.Time, time.Time, time.Time, CurrentMonthSummary) {
+		time.Local = loc
+		repo := &stubDashRepo{
+			metrics: []TransactionMetricRow{
+				// 2026-03-31 23:30 WIB (16:30 UTC) -> March in Jakarta
+				{Date: time.Date(2026, time.March, 31, 16, 30, 0, 0, time.UTC), Type: "expense", TotalAmount: 100000},
+				// 2026-04-01 00:30 WIB (2026-03-31 17:30 UTC) -> April in Jakarta
+				{Date: time.Date(2026, time.March, 31, 17, 30, 0, 0, time.UTC), Type: "income", TotalAmount: 500000},
+			},
+		}
+		svc := NewService(repo, &stubDashAccountRepo{})
+		svc.nowFunc = func() time.Time { return edgeInstant }
+
+		resp, err := svc.GetSummary(uuid.New(), 6)
+		if err != nil {
+			t.Fatalf("GetSummary failed: %v", err)
+		}
+		return repo.categoryStart, repo.categoryEnd, repo.metricsStart, repo.metricsEnd, resp.CurrentMonth
+	}
+
+	utcCatStart, utcCatEnd, utcMetStart, utcMetEnd, utcCM := runInLoc(time.UTC)
+	jktLoc := time.FixedZone("Asia/Jakarta", 7*3600)
+	jktCatStart, jktCatEnd, jktMetStart, jktMetEnd, jktCM := runInLoc(jktLoc)
+
+	wantAprilStartUTC := time.Date(2026, time.March, 31, 17, 0, 0, 0, time.UTC)
+	wantMayStartUTC := time.Date(2026, time.April, 30, 17, 0, 0, 0, time.UTC)
+
+	if !utcCatStart.Equal(wantAprilStartUTC) || !utcCatEnd.Equal(wantMayStartUTC) {
+		t.Fatalf("UTC container got [%s, %s), want [%s, %s)", utcCatStart, utcCatEnd, wantAprilStartUTC, wantMayStartUTC)
+	}
+	if !utcCatStart.Equal(jktCatStart) || !utcCatEnd.Equal(jktCatEnd) || !utcMetStart.Equal(jktMetStart) || !utcMetEnd.Equal(jktMetEnd) {
+		t.Fatalf("UTC and Jakarta bounds differ: utc=[%s,%s) jkt=[%s,%s)", utcCatStart, utcCatEnd, jktCatStart, jktCatEnd)
+	}
+	if utcCM.TotalIncome != 500000 || utcCM.TotalExpense != 0 || utcCM.TransactionCount != 1 || utcCM != jktCM {
+		t.Fatalf("unexpected current month summary utc=%+v jkt=%+v", utcCM, jktCM)
 	}
 }
