@@ -41,7 +41,7 @@ func NewService(repository Repository, db *gorm.DB, attachmentSvc attachments.Se
 
 func (s *service) Create(userID uuid.UUID, transactionRequest TransactionRequest) (Transactions, error) {
 	var newTransaction Transactions
-	var timeNow = time.Now()
+	var timeNow = time.Now().In(common.JakartaLocation())
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		groupID, err := s.resolveGroupID(tx, transactionRequest.Scope, transactionRequest.GroupID)
 		if err != nil {

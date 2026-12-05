@@ -6,6 +6,7 @@ import (
 	"catatan-keuangan/modules/attachments"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/categories"
+	"catatan-keuangan/modules/common"
 	groupmembers "catatan-keuangan/modules/group_members"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
@@ -15,6 +16,7 @@ import (
 	"catatan-keuangan/modules/users"
 	"fmt"
 	"log"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -33,7 +35,11 @@ func ConnectDB() {
 		c.DBPort,
 		c.DBSSLMode,
 	)
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		NowFunc: func() time.Time {
+			return time.Now().In(common.JakartaLocation())
+		},
+	})
 	if err != nil {
 		log.Fatal("Gagal membuat koneksi ke database", err)
 	}

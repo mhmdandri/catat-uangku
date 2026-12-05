@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/transactions"
 	"math"
 	"time"
@@ -24,21 +25,25 @@ type Service interface {
 type service struct {
 	repo        Repository
 	accountRepo accounts.Repository
+	nowFunc     func() time.Time
 }
 
 func NewService(repo Repository, accountRepo accounts.Repository) *service {
 	return &service{
 		repo:        repo,
 		accountRepo: accountRepo,
+		nowFunc:     time.Now,
 	}
 }
 
 // GetSummary mengumpulkan ringkasan saldo rekening, arus kas bulanan, pengeluaran kategori, dan transaksi terbaru user.
 func (s *service) GetSummary(userID uuid.UUID, months int) (DashboardSummaryResponse, error) {
 	months = clampMonths(months)
-	now := time.Now().In(time.Local)
-	currentMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	nextMonthStart := currentMonthStart.AddDate(0, 1, 0)
+	nowFn := s.nowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	currentMonthStart, nextMonthStart := common.MonthBoundsJakarta(nowFn())
 	rangeStart := currentMonthStart.AddDate(0, -(months - 1), 0)
 
 	userAccounts, err := s.accountRepo.FindByUserID(userID)
