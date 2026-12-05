@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,8 @@ type Service interface {
 	Me(userID uuid.UUID) (MeResponse, error)
 	Logout(raw string) error
 	Register(registerRequest users.UserRequest) (users.User, error)
+	ForgotPassword(ctx context.Context, email string) error
+	ResetPassword(req ResetPasswordRequest) error
 	GoogleLoginURL(state string) string
 	GoogleCallback(ctx context.Context, code string, remember bool) (string, string, users.User, error)
 }
@@ -33,6 +36,8 @@ type Service interface {
 type service struct {
 	userRepository    users.Repository
 	refreshRepository RefreshRepository
+	resetRepository   PasswordResetRepository
+	resetMailer       PasswordResetMailer
 	profileService    userprofile.Service
 	googleConfig      *oauth2.Config
 	db                *gorm.DB
@@ -46,19 +51,35 @@ type googleUserInfo struct {
 }
 
 func NewService(userRepository users.Repository, refreshRepository RefreshRepository, profileService userprofile.Service, db *gorm.DB) *service {
-	return &service{
-		userRepository:    userRepository,
-		refreshRepository: refreshRepository,
-		profileService:    profileService,
-		db:                db,
-		googleConfig: &oauth2.Config{
+	var oauthCfg *oauth2.Config
+	if config.Cfg != nil {
+		oauthCfg = &oauth2.Config{
 			ClientID:     config.Cfg.GoogleClientID,
 			ClientSecret: config.Cfg.GoogleClientSecret,
 			RedirectURL:  config.Cfg.GoogleRedirectURL,
 			Scopes:       []string{"openid", "profile", "email"},
 			Endpoint:     google.Endpoint,
-		},
+		}
 	}
+	var resetRepo PasswordResetRepository
+	if db != nil {
+		resetRepo = NewPasswordResetRepository(db)
+	}
+	return &service{
+		userRepository:    userRepository,
+		refreshRepository: refreshRepository,
+		resetRepository:   resetRepo,
+		resetMailer:       NewMailAPIMailer(),
+		profileService:    profileService,
+		db:                db,
+		googleConfig:      oauthCfg,
+	}
+}
+
+func (s *service) WithPasswordReset(repo PasswordResetRepository, mailer PasswordResetMailer) *service {
+	s.resetRepository = repo
+	s.resetMailer = mailer
+	return s
 }
 func (s *service) GoogleLoginURL(state string) string {
 	if state == "" {
@@ -264,6 +285,59 @@ func (s *service) Register(registerRequest users.UserRequest) (users.User, error
 		return users.User{}, errors.New("gagal membuat profil user")
 	}
 	return newUser, err
+}
+
+func (s *service) ForgotPassword(ctx context.Context, rawEmail string) error {
+	email := strings.TrimSpace(strings.ToLower(rawEmail))
+	if email == "" {
+		return errors.New("email wajib diisi")
+	}
+	user, err := s.userRepository.FindByEmail(email)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+
+	rawToken, tokenHash, err := generateRefresh()
+	if err != nil {
+		return errors.New("gagal membuat token reset password")
+	}
+	if err := s.resetRepository.InvalidateUnusedByUserID(user.ID); err != nil {
+		return err
+	}
+	if _, err := s.resetRepository.Create(PasswordResetToken{
+		UserID:    user.ID,
+		TokenHash: tokenHash,
+		ExpiresAt: time.Now().Add(30 * time.Minute),
+	}); err != nil {
+		return err
+	}
+
+	if s.resetMailer != nil {
+		return s.resetMailer.SendPasswordReset(ctx, user.Email, buildResetPasswordURL(rawToken))
+	}
+	return nil
+}
+
+func (s *service) ResetPassword(req ResetPasswordRequest) error {
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		return ErrInvalidResetToken
+	}
+	if len(req.NewPassword) < 6 {
+		return errors.New("password baru minimal 6 karakter")
+	}
+	if req.NewPassword != req.ConfirmPassword {
+		return errors.New("konfirmasi password tidak sama")
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return errors.New("gagal membuat password")
+	}
+	return s.resetRepository.ConsumeAndUpdatePassword(hashRaw(token), string(hashed))
 }
 
 func (s *service) buildSummary(userID uuid.UUID, createdAt time.Time) (MeSummary, error) {

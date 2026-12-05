@@ -268,3 +268,49 @@ func (h *authHandler) Logout(c *gin.Context) {
 	setAuthCookie(c, "access_token", "", -1)
 	c.JSON(http.StatusOK, gin.H{"message": "logout berhasil"})
 }
+
+// ForgotPassword godoc
+// @Summary Kirim permintaan reset password
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param request body auth.ForgotPasswordRequest true "Email user"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Router /auth/forgot-password [post]
+func (h *authHandler) ForgotPassword(c *gin.Context) {
+	var req auth.ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "email tidak valid"})
+		return
+	}
+	if err := h.authService.ForgotPassword(c.Request.Context(), req.Email); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal memproses permintaan reset password"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Jika email terdaftar, instruksi reset password telah dikirim",
+	})
+}
+
+// ResetPassword godoc
+// @Summary Reset password dengan token
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param request body auth.ResetPasswordRequest true "Token dan password baru"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Router /auth/reset-password [post]
+func (h *authHandler) ResetPassword(c *gin.Context) {
+	var req auth.ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "input reset password tidak valid"})
+		return
+	}
+	if err := h.authService.ResetPassword(req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "password berhasil direset"})
+}

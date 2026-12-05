@@ -54,6 +54,8 @@ func InitRoutes(r *gin.Engine) {
 		v1.POST("/auth/register", authHandler.Register)
 		v1.POST("/auth/refresh", authHandler.RefreshToken)
 		v1.POST("/auth/logout", authHandler.Logout)
+		v1.POST("/auth/forgot-password", authHandler.ForgotPassword)
+		v1.POST("/auth/reset-password", authHandler.ResetPassword)
 		v1.GET("/auth/google/login", authHandler.GoogleLogin)
 		v1.GET("/auth/google/callback", authHandler.GoogleCallback)
 
