@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -60,5 +62,36 @@ func TestLoadConfigCustomAndOverrides(t *testing.T) {
 	wantOrigins := []string{"https://app.example.com", "https://admin.example.com"}
 	if !reflect.DeepEqual(Cfg.CORSAllowedOrigins, wantOrigins) {
 		t.Fatalf("expected CORSAllowedOrigins %#v, got %#v", wantOrigins, Cfg.CORSAllowedOrigins)
+	}
+}
+
+func TestLoadConfigEnvLocalPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DB_HOST=catat-db\nDB_PORT=15432\nJWT_SECRET=base-secret\n"), 0600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env.local"), []byte("DB_HOST=127.0.0.1\n"), 0600); err != nil {
+		t.Fatalf("write .env.local: %v", err)
+	}
+
+	for _, key := range []string{"DB_HOST", "DB_PORT", "JWT_SECRET"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+	t.Setenv("DB_PORT", "25432") // existing process env must still take precedence
+	t.Chdir(dir)
+
+	LoadConfig()
+
+	if Cfg.DBHost != "127.0.0.1" {
+		t.Fatalf("expected .env.local DB_HOST=127.0.0.1, got %q", Cfg.DBHost)
+	}
+	if Cfg.DBPort != "25432" {
+		t.Fatalf("expected process env DB_PORT=25432 to take precedence, got %q", Cfg.DBPort)
+	}
+	if Cfg.JWTSecret != "base-secret" {
+		t.Fatalf("expected .env fallback JWT_SECRET=base-secret, got %q", Cfg.JWTSecret)
 	}
 }

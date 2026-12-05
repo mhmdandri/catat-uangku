@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"log"
 	"os"
 	"strconv"
@@ -37,10 +38,18 @@ type Config struct {
 
 var Cfg *Config
 
-// LoadConfig memuat konfigurasi aplikasi dari file .env dan environment variables.
+// LoadConfig memuat konfigurasi aplikasi dari .env.local (jika ada), .env, dan environment variables.
 func LoadConfig() {
-	err := godotenv.Load()
-	if err != nil {
+	loadedAny := false
+	if err := godotenv.Load(".env.local"); err == nil {
+		loadedAny = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Printf("gagal memuat .env.local: %v", err)
+	}
+
+	if err := godotenv.Load(); err == nil {
+		loadedAny = true
+	} else if !loadedAny {
 		log.Println(".env tidak ada, silahkan cek kembali")
 	}
 
