@@ -43,8 +43,7 @@ func NewRepository(db *gorm.DB) *repository {
 }
 
 func (r *repository) SendInvitationGroup(invitation Invitation) (Invitation, error) {
-	err := r.db.Create(&invitation).Error
-	return invitation, err
+	return sendInvitationAtomic(r.db, invitation)
 }
 
 func (r *repository) AcceptInvitationGroup(invitation Invitation, member groupmembers.GroupMember) (Invitation, error) {
