@@ -1,6 +1,7 @@
 package transactions
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ type Repository interface {
 	Update(ID uuid.UUID, transaction Transactions) (Transactions, error)
 	GetTransactionByAccountID(accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
+	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 	GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 }
@@ -97,15 +99,25 @@ func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDa
 }
 
 func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	type groupSummaryRow struct {
+	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", page, limit)
+}
+
+func (r *repository) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	return r.getScopedTransactionsPaginated("created_by_user_id", userID, startDate, endDate, txType, search, page, limit)
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	type summaryRow struct {
 		Type        string
 		Count       int64
 		TotalAmount float64
 	}
-	var summaryRows []groupSummaryRow
+	var summaryRows []summaryRow
 	if err := r.db.Model(&Transactions{}).
 		Select("type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN type = 'expense' THEN ABS(total_amount) ELSE total_amount END), 0) AS total_amount").
-		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate).
+		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate).
 		Group("type").
 		Scan(&summaryRows).Error; err != nil {
 		return nil, TransactionSummary{}, 0, err
@@ -129,19 +141,31 @@ func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDa
 		filteredCount = summary.TotalCount
 	}
 
+	filteredQuery := r.db.Model(&Transactions{}).
+		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate)
+	if txType == "income" || txType == "expense" {
+		filteredQuery = filteredQuery.Where("type = ?", txType)
+	}
+
+	trimmedSearch := strings.TrimSpace(search)
+	if trimmedSearch != "" {
+		pattern := "%" + likeEscaper.Replace(strings.ToLower(trimmedSearch)) + "%"
+		filteredQuery = filteredQuery.Where(
+			`(LOWER(transactions.title) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(c.name) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(a.name) LIKE ? ESCAPE '\'))`,
+			pattern, pattern, pattern, pattern,
+		)
+		if err := filteredQuery.Count(&filteredCount).Error; err != nil {
+			return nil, TransactionSummary{}, 0, err
+		}
+	}
+
 	var transactions []Transactions
-	query := r.db.
+	offset := (page - 1) * limit
+	err := filteredQuery.
 		Preload("Category").
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate)
-	if txType == "income" || txType == "expense" {
-		query = query.Where("type = ?", txType)
-	}
-
-	offset := (page - 1) * limit
-	err := query.
 		Order("date DESC, created_at DESC").
 		Limit(limit).
 		Offset(offset).
