@@ -48,6 +48,10 @@ func (h *invitationHandler) SendInvitationGroupHandler(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "hanya owner atau admin yang dapat mengundang anggota"})
 			return
 		}
+		if errors.Is(err, invitations.ErrDuplicatePendingInvitation) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})

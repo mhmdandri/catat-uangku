@@ -57,5 +57,35 @@ func ConnectDB() {
 	if err != nil {
 		log.Fatal("Gagal melakukan migrasi database", err)
 	}
+	if err := ensureInvitationUniqueIndex(db); err != nil {
+		log.Fatal("Gagal membuat unique index undangan", err)
+	}
 	seedCategories(db)
+}
+
+func ensureInvitationUniqueIndex(db *gorm.DB) error {
+	if err := db.Exec(`
+		UPDATE invitations
+		SET status = 'expired'
+		WHERE status = 'pending' AND expired_at <= NOW();
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		WITH ranked AS (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY group_id, LOWER(invitee_email) ORDER BY created_at DESC, id DESC) AS rn
+			FROM invitations
+			WHERE status = 'pending'
+		)
+		UPDATE invitations
+		SET status = 'revoked'
+		WHERE id IN (SELECT id FROM ranked WHERE rn > 1);
+	`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_invitation_group_email
+		ON invitations (group_id, LOWER(invitee_email))
+		WHERE status = 'pending';
+	`).Error
 }

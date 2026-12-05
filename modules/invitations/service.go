@@ -45,11 +45,11 @@ func (s *service) SendInvitationGroup(userID uuid.UUID, invitationRequest Invita
 		return Invitation{}, err
 	}
 	if alreadyMember {
-		return Invitation{}, errors.New("user dengan email tersebut sudah menjadi anggota grup")
+		return Invitation{}, ErrInviteeAlreadyMember
 	}
 
 	if _, err := s.repository.FindActivePendingByGroupAndEmail(invitationRequest.GroupID, inviteeEmail); err == nil {
-		return Invitation{}, errors.New("undangan aktif untuk email ini sudah dikirim")
+		return Invitation{}, ErrDuplicatePendingInvitation
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return Invitation{}, err
 	}
