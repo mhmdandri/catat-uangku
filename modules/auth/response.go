@@ -1,6 +1,10 @@
 package auth
 
-import "github.com/google/uuid"
+import (
+	"catatan-keuangan/modules/users"
+
+	"github.com/google/uuid"
+)
 
 type MeSummary struct {
 	TotalTransaction int64 `json:"totalTransaction"`
@@ -28,4 +32,18 @@ type MeResponse struct {
 	Summary     MeSummary     `json:"summary"`
 	UserProfile MeUserProfile `json:"userProfile"`
 	Data        MeData        `json:"data"`
+}
+
+type GoogleSetupInfoResponse struct {
+	Name    string `json:"name"`
+	Email   string `json:"email"`
+	Picture string `json:"picture,omitempty"`
+}
+
+type GoogleCallbackResult struct {
+	NeedsSetup   bool
+	AccessToken  string
+	RefreshToken string
+	SetupToken   string
+	User         users.User
 }

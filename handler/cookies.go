@@ -61,7 +61,11 @@ func cookieSameSite() http.SameSite {
 }
 
 func setAuthCookie(c *gin.Context, name, value string, maxAge int) {
-	c.SetSameSite(cookieSameSite())
+	setAuthCookieWithSameSite(c, name, value, maxAge, cookieSameSite())
+}
+
+func setAuthCookieWithSameSite(c *gin.Context, name, value string, maxAge int, sameSite http.SameSite) {
+	c.SetSameSite(sameSite)
 	c.SetCookie(
 		name,
 		value,
@@ -71,4 +75,11 @@ func setAuthCookie(c *gin.Context, name, value string, maxAge int) {
 		cookieSecure(),
 		true,
 	)
+}
+
+func oauthCookieSameSite() http.SameSite {
+	if cookieSameSite() == http.SameSiteNoneMode {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteLaxMode
 }

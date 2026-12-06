@@ -13,12 +13,21 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"gorm.io/gorm"
+)
+
+const defaultGoogleUserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
+
+var (
+	ErrGoogleOAuthNotConfigured    = errors.New("konfigurasi Google OAuth belum lengkap")
+	ErrInvalidGoogleSetupToken     = errors.New("sesi pendaftaran Google tidak valid atau telah kedaluwarsa")
+	ErrOAuthEmailAlreadyRegistered = errors.New("akun dengan email ini sudah terdaftar, silakan masuk seperti biasa")
 )
 
 type Service interface {
@@ -29,8 +38,10 @@ type Service interface {
 	Register(registerRequest users.UserRequest) (users.User, error)
 	ForgotPassword(ctx context.Context, email string) error
 	ResetPassword(req ResetPasswordRequest) error
-	GoogleLoginURL(state string) string
-	GoogleCallback(ctx context.Context, code string, remember bool) (string, string, users.User, error)
+	GoogleLoginURL(state string) (string, error)
+	GoogleCallback(ctx context.Context, code string, remember bool) (GoogleCallbackResult, error)
+	GetGoogleSetupInfo(setupToken string) (GoogleSetupInfoResponse, error)
+	CompleteGoogleSetup(setupToken string, req GoogleCompleteRequest) (string, string, bool, users.User, error)
 }
 
 type service struct {
@@ -40,6 +51,7 @@ type service struct {
 	resetMailer       PasswordResetMailer
 	profileService    userprofile.Service
 	googleConfig      *oauth2.Config
+	googleUserInfoURL string
 	db                *gorm.DB
 }
 type googleUserInfo struct {
@@ -47,6 +59,8 @@ type googleUserInfo struct {
 	Email         string `json:"email"`
 	VerifiedEmail bool   `json:"verified_email"`
 	Name          string `json:"name"`
+	GivenName     string `json:"given_name"`
+	FamilyName    string `json:"family_name"`
 	Picture       string `json:"picture"`
 }
 
@@ -73,6 +87,7 @@ func NewService(userRepository users.Repository, refreshRepository RefreshReposi
 		profileService:    profileService,
 		db:                db,
 		googleConfig:      oauthCfg,
+		googleUserInfoURL: defaultGoogleUserInfoURL,
 	}
 }
 
@@ -81,64 +96,213 @@ func (s *service) WithPasswordReset(repo PasswordResetRepository, mailer Passwor
 	s.resetMailer = mailer
 	return s
 }
-func (s *service) GoogleLoginURL(state string) string {
+
+func (s *service) WithGoogleOAuth(oauthCfg *oauth2.Config, userInfoURL string) *service {
+	s.googleConfig = oauthCfg
+	if strings.TrimSpace(userInfoURL) != "" {
+		s.googleUserInfoURL = strings.TrimSpace(userInfoURL)
+	}
+	return s
+}
+
+func (s *service) validateGoogleConfig() error {
+	if s.googleConfig == nil ||
+		strings.TrimSpace(s.googleConfig.ClientID) == "" ||
+		strings.TrimSpace(s.googleConfig.ClientSecret) == "" ||
+		strings.TrimSpace(s.googleConfig.RedirectURL) == "" {
+		return ErrGoogleOAuthNotConfigured
+	}
+	return nil
+}
+
+func (s *service) GoogleLoginURL(state string) (string, error) {
+	if err := s.validateGoogleConfig(); err != nil {
+		return "", err
+	}
 	if state == "" {
 		state = uuid.New().String()
 	}
-	return s.googleConfig.AuthCodeURL(state, oauth2.AccessTypeOffline)
+	return s.googleConfig.AuthCodeURL(
+		state,
+		oauth2.AccessTypeOffline,
+		oauth2.SetAuthURLParam("prompt", "select_account"),
+	), nil
 }
-func (s *service) GoogleCallback(ctx context.Context, code string, remember bool) (string, string, users.User, error) {
-	tok, err := s.googleConfig.Exchange(ctx, code)
-	if err != nil {
-		return "", "", users.User{}, errors.New("gagal tukar code ke token")
+
+func (s *service) GoogleCallback(ctx context.Context, code string, remember bool) (GoogleCallbackResult, error) {
+	if err := s.validateGoogleConfig(); err != nil {
+		return GoogleCallbackResult{}, err
 	}
 
+	tok, err := s.googleConfig.Exchange(ctx, code)
+	if err != nil {
+		return GoogleCallbackResult{}, errors.New("gagal tukar code ke token")
+	}
+
+	userInfoURL := s.googleUserInfoURL
+	if userInfoURL == "" {
+		userInfoURL = defaultGoogleUserInfoURL
+	}
 	client := s.googleConfig.Client(ctx, tok)
-	resp, err := client.Get("https://www.googleapis.com/oauth2/v2/userinfo")
+	resp, err := client.Get(userInfoURL)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return "", "", users.User{}, errors.New("gagal ambil data user google")
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		return GoogleCallbackResult{}, errors.New("gagal ambil data user google")
 	}
 	defer resp.Body.Close()
 
 	var gu googleUserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&gu); err != nil || gu.Email == "" {
-		return "", "", users.User{}, errors.New("data user google tidak valid")
+	if err := json.NewDecoder(resp.Body).Decode(&gu); err != nil {
+		return GoogleCallbackResult{}, errors.New("data user google tidak valid")
+	}
+	email := strings.TrimSpace(strings.ToLower(gu.Email))
+	if email == "" {
+		return GoogleCallbackResult{}, errors.New("data user google tidak valid")
 	}
 	if !gu.VerifiedEmail {
-		return "", "", users.User{}, errors.New("email google belum terverifikasi")
+		return GoogleCallbackResult{}, errors.New("email google belum terverifikasi")
 	}
 
-	user, err := s.userRepository.FindByEmail(gu.Email)
+	user, err := s.userRepository.FindByEmail(email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			hashed, hashErr := bcrypt.GenerateFromPassword([]byte(gu.ID), bcrypt.DefaultCost)
-			if hashErr != nil {
-				return "", "", users.User{}, errors.New("gagal membuat akun baru")
-			}
-			user, err = s.userRepository.Create(users.User{
-				Name:     gu.Name,
-				Email:    gu.Email,
-				Password: string(hashed),
+			setupToken, tokErr := GenerateGoogleSetupToken(GoogleSetupData{
+				GoogleID: gu.ID,
+				Email:    email,
+				Name:     resolveGoogleDisplayName(gu, email),
+				Picture:  sanitizeGooglePictureURL(gu.Picture),
+				Remember: remember,
 			})
-			if err != nil {
-				return "", "", users.User{}, err
+			if tokErr != nil {
+				return GoogleCallbackResult{}, errors.New("gagal membuat sesi pendaftaran Google")
 			}
-		} else {
-			return "", "", users.User{}, err
+			return GoogleCallbackResult{
+				NeedsSetup: true,
+				SetupToken: setupToken,
+			}, nil
 		}
-	}
-	if _, err := s.profileService.EnsureDefaultProfile(user.ID, user.Name, user.Email); err != nil {
-		return "", "", users.User{}, errors.New("gagal membuat profil user")
+		return GoogleCallbackResult{}, err
 	}
 
-	access, err := GenerateToken(TokenData{UserID: user.ID, Role: ""})
+	if s.profileService != nil {
+		if _, err := s.profileService.EnsureDefaultProfile(user.ID, user.Name, user.Email); err != nil {
+			return GoogleCallbackResult{}, errors.New("gagal membuat profil user")
+		}
+	}
+
+	access, rawRefresh, err := s.issueAuthTokens(user.ID, remember)
 	if err != nil {
-		return "", "", users.User{}, errors.New("gagal membuat access token")
+		return GoogleCallbackResult{}, err
+	}
+
+	return GoogleCallbackResult{
+		NeedsSetup:   false,
+		AccessToken:  access,
+		RefreshToken: rawRefresh,
+		User:         user,
+	}, nil
+}
+
+func (s *service) GetGoogleSetupInfo(setupToken string) (GoogleSetupInfoResponse, error) {
+	data, err := ParseGoogleSetupToken(setupToken)
+	if err != nil {
+		return GoogleSetupInfoResponse{}, err
+	}
+
+	existing, err := s.userRepository.FindByEmail(data.Email)
+	if err == nil && existing.ID != uuid.Nil {
+		return GoogleSetupInfoResponse{}, ErrOAuthEmailAlreadyRegistered
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return GoogleSetupInfoResponse{}, err
+	}
+
+	return GoogleSetupInfoResponse{
+		Name:    data.Name,
+		Email:   data.Email,
+		Picture: data.Picture,
+	}, nil
+}
+
+func (s *service) CompleteGoogleSetup(setupToken string, req GoogleCompleteRequest) (string, string, bool, users.User, error) {
+	data, err := ParseGoogleSetupToken(setupToken)
+	if err != nil {
+		return "", "", false, users.User{}, err
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return "", "", false, users.User{}, errors.New("nama pengguna wajib diisi")
+	}
+	if utf8.RuneCountInString(name) > 100 {
+		return "", "", false, users.User{}, errors.New("nama pengguna maksimal 100 karakter")
+	}
+	if len(req.Password) < 6 {
+		return "", "", false, users.User{}, errors.New("password minimal 6 karakter")
+	}
+	if req.Password != req.ConfirmPassword {
+		return "", "", false, users.User{}, errors.New("konfirmasi password tidak sama")
+	}
+
+	existing, err := s.userRepository.FindByEmail(data.Email)
+	if err == nil && existing.ID != uuid.Nil {
+		return "", "", false, users.User{}, ErrOAuthEmailAlreadyRegistered
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", false, users.User{}, err
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", "", false, users.User{}, errors.New("gagal membuat password")
+	}
+
+	newUser, err := s.userRepository.Create(users.User{
+		Name:     name,
+		Email:    data.Email,
+		Password: string(hashed),
+	})
+	if err != nil {
+		if check, lookupErr := s.userRepository.FindByEmail(data.Email); lookupErr == nil && check.ID != uuid.Nil {
+			return "", "", false, users.User{}, ErrOAuthEmailAlreadyRegistered
+		}
+		return "", "", false, users.User{}, err
+	}
+
+	if s.profileService != nil {
+		profile, profErr := s.profileService.EnsureDefaultProfile(newUser.ID, newUser.Name, newUser.Email)
+		if profErr != nil {
+			_, _ = s.userRepository.Delete(newUser)
+			return "", "", false, users.User{}, errors.New("gagal membuat profil user")
+		}
+		if data.Picture != "" && profile.AvatarURL == nil {
+			pic := data.Picture
+			if updatedProfile, upErr := s.profileService.Update(newUser.ID, userprofile.UpdateProfileRequest{AvatarURL: &pic}); upErr == nil {
+				profile = updatedProfile
+			}
+		}
+		newUser.Profile = profile
+	}
+
+	access, rawRefresh, err := s.issueAuthTokens(newUser.ID, data.Remember)
+	if err != nil {
+		return "", "", false, users.User{}, err
+	}
+
+	return access, rawRefresh, data.Remember, newUser, nil
+}
+
+func (s *service) issueAuthTokens(userID uuid.UUID, remember bool) (string, string, error) {
+	access, err := GenerateToken(TokenData{UserID: userID, Role: ""})
+	if err != nil {
+		return "", "", errors.New("gagal membuat access token")
 	}
 
 	rawRefresh, hashRefresh, err := generateRefresh()
 	if err != nil {
-		return "", "", users.User{}, errors.New("gagal membuat refresh token")
+		return "", "", errors.New("gagal membuat refresh token")
 	}
 
 	lifespan := 4 * time.Hour
@@ -147,12 +311,47 @@ func (s *service) GoogleCallback(ctx context.Context, code string, remember bool
 	}
 	expires := time.Now().Add(lifespan)
 
-	_, err = s.refreshRepository.Create(RefreshToken{UserID: user.ID, Token: hashRefresh, ExpiresAt: expires})
-	if err != nil {
-		return "", "", users.User{}, err
+	if _, err := s.refreshRepository.Create(RefreshToken{UserID: userID, Token: hashRefresh, ExpiresAt: expires}); err != nil {
+		return "", "", err
 	}
 
-	return access, rawRefresh, user, nil
+	return access, rawRefresh, nil
+}
+
+func resolveGoogleDisplayName(gu googleUserInfo, email string) string {
+	if name := strings.TrimSpace(gu.Name); name != "" {
+		return truncateRunes(name, 100)
+	}
+	full := strings.TrimSpace(strings.TrimSpace(gu.GivenName) + " " + strings.TrimSpace(gu.FamilyName))
+	if full != "" {
+		return truncateRunes(full, 100)
+	}
+	if local, _, ok := strings.Cut(email, "@"); ok && strings.TrimSpace(local) != "" {
+		return truncateRunes(strings.TrimSpace(local), 100)
+	}
+	return "Pengguna"
+}
+
+func sanitizeGooglePictureURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 255 || !strings.HasPrefix(trimmed, "https://") {
+		return ""
+	}
+	return trimmed
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 func generateRefresh() (string, string, error) {
@@ -173,19 +372,8 @@ func (s *service) Login(loginRequest LoginRequest) (string, string, users.User, 
 	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(loginRequest.Password)) != nil {
 		return "", "", users.User{}, errors.New("email atau password salah")
 	}
-	access, err := GenerateToken(TokenData{UserID: user.ID, Role: ""})
+	access, rawRefresh, err := s.issueAuthTokens(user.ID, loginRequest.RememberMe)
 	if err != nil {
-		return "", "", users.User{}, errors.New("gagal membuat access token")
-	}
-	rawRefresh, hashRefresh, err := generateRefresh()
-	if err != nil {
-		return "", "", users.User{}, errors.New("gagal membuat refresh token")
-	}
-	expires := time.Now().Add(4 * time.Hour)
-	if loginRequest.RememberMe {
-		expires = time.Now().Add(7 * 24 * time.Hour)
-	}
-	if _, err := s.refreshRepository.Create(RefreshToken{UserID: user.ID, Token: hashRefresh, ExpiresAt: expires}); err != nil {
 		return "", "", users.User{}, err
 	}
 	return access, rawRefresh, user, nil

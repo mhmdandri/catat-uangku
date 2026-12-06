@@ -19,3 +19,9 @@ type ResetPasswordRequest struct {
 	NewPassword     string `json:"new_password" binding:"required,min=6"`
 	ConfirmPassword string `json:"confirm_password" binding:"required,min=6"`
 }
+
+type GoogleCompleteRequest struct {
+	Name            string `json:"name" binding:"required"`
+	Password        string `json:"password" binding:"required,min=6"`
+	ConfirmPassword string `json:"confirm_password" binding:"required,min=6"`
+}
