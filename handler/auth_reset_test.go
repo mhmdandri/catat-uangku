@@ -40,9 +40,15 @@ func (s *stubAuthService) ResetPassword(req auth.ResetPasswordRequest) error {
 	s.resetReq = req
 	return s.resetErr
 }
-func (s *stubAuthService) GoogleLoginURL(string) string { return "" }
-func (s *stubAuthService) GoogleCallback(context.Context, string, bool) (string, string, users.User, error) {
-	return "", "", users.User{}, nil
+func (s *stubAuthService) GoogleLoginURL(string) (string, error) { return "", nil }
+func (s *stubAuthService) GoogleCallback(context.Context, string, bool) (auth.GoogleCallbackResult, error) {
+	return auth.GoogleCallbackResult{}, nil
+}
+func (s *stubAuthService) GetGoogleSetupInfo(string) (auth.GoogleSetupInfoResponse, error) {
+	return auth.GoogleSetupInfoResponse{}, nil
+}
+func (s *stubAuthService) CompleteGoogleSetup(string, auth.GoogleCompleteRequest) (string, string, bool, users.User, error) {
+	return "", "", false, users.User{}, nil
 }
 
 func TestForgotAndResetPasswordHandlers(t *testing.T) {

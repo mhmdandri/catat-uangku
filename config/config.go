@@ -69,6 +69,8 @@ func LoadConfig() {
 		}
 	}
 
+	corsAllowedOrigins := parseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+
 	Cfg = &Config{
 		AppPort:    appPort,
 		AppEnv:     appEnv,
@@ -87,13 +89,49 @@ func LoadConfig() {
 		CookieSecure:   cookieSecure,
 		CookieSameSite: strings.ToLower(strings.TrimSpace(os.Getenv("COOKIE_SAMESITE"))),
 
-		CORSAllowedOrigins: parseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS")),
+		CORSAllowedOrigins: corsAllowedOrigins,
 
-		GoogleClientID:      os.Getenv("GOOGLE_CLIENT_ID"),
-		GoogleClientSecret:  os.Getenv("GOOGLE_CLIENT_SECRET"),
-		GoogleRedirectURL:   os.Getenv("GOOGLE_REDIRECT_URL"),
-		FrontendRedirectURL: os.Getenv("FRONTEND_REDIRECT_URL"),
+		GoogleClientID:      strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		GoogleClientSecret:  strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
+		GoogleRedirectURL:   resolveGoogleRedirectURL(os.Getenv("GOOGLE_REDIRECT_URL"), appEnv, appPort),
+		FrontendRedirectURL: resolveFrontendRedirectURL(os.Getenv("FRONTEND_REDIRECT_URL"), corsAllowedOrigins),
 	}
+}
+
+func resolveGoogleRedirectURL(raw, appEnv, appPort string) string {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		return trimmed
+	}
+	if backendURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BACKEND_URL")), "/"); backendURL != "" {
+		return backendURL + "/api/v1/auth/google/callback"
+	}
+	if appEnv == "production" {
+		return ""
+	}
+	hostPort := strings.TrimSpace(appPort)
+	if hostPort == "" {
+		hostPort = ":8080"
+	}
+	if strings.HasPrefix(hostPort, ":") {
+		hostPort = "localhost" + hostPort
+	} else if strings.HasPrefix(hostPort, "0.0.0.0:") {
+		hostPort = "localhost:" + strings.TrimPrefix(hostPort, "0.0.0.0:")
+	}
+	return "http://" + hostPort + "/api/v1/auth/google/callback"
+}
+
+func resolveFrontendRedirectURL(raw string, corsAllowedOrigins []string) string {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		return trimmed
+	}
+	base := strings.TrimSpace(os.Getenv("FRONTEND_URL"))
+	if base == "" && len(corsAllowedOrigins) > 0 {
+		base = corsAllowedOrigins[0]
+	}
+	if base == "" {
+		base = "http://localhost:3000"
+	}
+	return strings.TrimRight(base, "/") + "/auth/callback"
 }
 
 func normalizePort(raw, fallback string) string {

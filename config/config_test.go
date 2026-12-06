@@ -95,3 +95,42 @@ func TestLoadConfigEnvLocalPrecedence(t *testing.T) {
 		t.Fatalf("expected .env fallback JWT_SECRET=base-secret, got %q", Cfg.JWTSecret)
 	}
 }
+
+func TestLoadConfigGoogleOAuthDefaultsAndTrim(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("APP_PORT", "8090")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.catatuangku.test/")
+	t.Setenv("GOOGLE_CLIENT_ID", "  client-id-123  ")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "  secret-456  ")
+	t.Setenv("GOOGLE_REDIRECT_URL", "")
+	t.Setenv("FRONTEND_REDIRECT_URL", "")
+	t.Setenv("BACKEND_URL", "")
+	t.Setenv("FRONTEND_URL", "")
+
+	LoadConfig()
+
+	if Cfg.GoogleClientID != "client-id-123" {
+		t.Fatalf("expected trimmed GoogleClientID, got %q", Cfg.GoogleClientID)
+	}
+	if Cfg.GoogleClientSecret != "secret-456" {
+		t.Fatalf("expected trimmed GoogleClientSecret, got %q", Cfg.GoogleClientSecret)
+	}
+	if Cfg.GoogleRedirectURL != "http://localhost:8090/api/v1/auth/google/callback" {
+		t.Fatalf("unexpected default GoogleRedirectURL: %q", Cfg.GoogleRedirectURL)
+	}
+	if Cfg.FrontendRedirectURL != "https://app.catatuangku.test/auth/callback" {
+		t.Fatalf("unexpected default FrontendRedirectURL: %q", Cfg.FrontendRedirectURL)
+	}
+}
+
+func TestLoadConfigGoogleOAuthProductionRequiresExplicitRedirect(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("GOOGLE_REDIRECT_URL", "")
+	t.Setenv("BACKEND_URL", "")
+
+	LoadConfig()
+
+	if Cfg.GoogleRedirectURL != "" {
+		t.Fatalf("expected empty GoogleRedirectURL in production when unset, got %q", Cfg.GoogleRedirectURL)
+	}
+}

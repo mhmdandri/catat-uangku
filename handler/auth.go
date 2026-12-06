@@ -4,6 +4,7 @@ import (
 	"catatan-keuangan/config"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/users"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,45 +34,45 @@ func NewAuthHandler(authService auth.Service) *authHandler {
 func (h *authHandler) GoogleLogin(c *gin.Context) {
 	remember := c.Query("remember") == "true"
 	state := uuid.NewString()
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(
-		"oauth_state",
-		state,
-		int((10*time.Minute)/time.Second),
-		"/",
-		"",
-		cookieSecure(),
-		true,
-	)
-	c.SetCookie(
-		"oauth_remember",
-		strconv.FormatBool(remember),
-		int((10*time.Minute)/time.Second),
-		"/",
-		"",
-		cookieSecure(),
-		true,
-	)
+	loginURL, err := h.authService.GoogleLoginURL(state)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
 
-	url := h.authService.GoogleLoginURL(state)
-	c.JSON(http.StatusOK, gin.H{"url": url})
+	maxAge := int((10 * time.Minute) / time.Second)
+	sameSite := oauthCookieSameSite()
+	setAuthCookieWithSameSite(c, "oauth_state", state, maxAge, sameSite)
+	setAuthCookieWithSameSite(c, "oauth_remember", strconv.FormatBool(remember), maxAge, sameSite)
+
+	c.JSON(http.StatusOK, gin.H{"url": loginURL})
 }
 
 // GoogleCallback godoc
 // @Summary Callback Google OAuth
-// @Description Tukar code Google menjadi access token dan refresh token cookie.
+// @Description Tukar code Google menjadi access/refresh token atau sesi setup akun pertama kali.
 // @Tags Auth
 // @Produce json
 // @Success 200 {object} AccessTokenResponse
 // @Failure 400 {object} ErrorResponse
 // @Router /auth/google/callback [get]
 func (h *authHandler) GoogleCallback(c *gin.Context) {
-	redirectWithError := func(msg string) {
-		c.SetCookie("oauth_state", "", -1, "/", "", cookieSecure(), true)
-		c.SetCookie("oauth_remember", "", -1, "/", "", cookieSecure(), true)
+	clearOAuthTempCookies := func() {
+		sameSite := oauthCookieSameSite()
+		setAuthCookieWithSameSite(c, "oauth_state", "", -1, sameSite)
+		setAuthCookieWithSameSite(c, "oauth_remember", "", -1, sameSite)
+	}
 
-		if config.Cfg.FrontendRedirectURL != "" {
-			if target, err := url.Parse(config.Cfg.FrontendRedirectURL); err == nil {
+	frontendRedirect := ""
+	if config.Cfg != nil {
+		frontendRedirect = config.Cfg.FrontendRedirectURL
+	}
+
+	redirectWithError := func(msg string) {
+		clearOAuthTempCookies()
+
+		if frontendRedirect != "" {
+			if target, err := url.Parse(frontendRedirect); err == nil {
 				q := target.Query()
 				q.Set("error", msg)
 				target.RawQuery = q.Encode()
@@ -92,15 +93,42 @@ func (h *authHandler) GoogleCallback(c *gin.Context) {
 		return
 	}
 
+	if oauthErr := c.Query("error"); oauthErr != "" {
+		redirectWithError("login Google dibatalkan")
+		return
+	}
+
 	code := c.Query("code")
 	if code == "" {
 		redirectWithError("code kosong")
 		return
 	}
 
-	access, refresh, _, err := h.authService.GoogleCallback(c.Request.Context(), code, remember)
+	result, err := h.authService.GoogleCallback(c.Request.Context(), code, remember)
 	if err != nil {
 		redirectWithError(err.Error())
+		return
+	}
+
+	clearOAuthTempCookies()
+	sameSite := oauthCookieSameSite()
+
+	if result.NeedsSetup {
+		setAuthCookie(c, "access_token", "", -1)
+		setAuthCookie(c, "refresh_token", "", -1)
+		setAuthCookieWithSameSite(c, "oauth_setup_token", result.SetupToken, 30*60, sameSite)
+
+		if frontendRedirect != "" {
+			if target, err := url.Parse(frontendRedirect); err == nil {
+				q := target.Query()
+				q.Set("mode", "setup")
+				target.RawQuery = q.Encode()
+				c.Redirect(http.StatusTemporaryRedirect, target.String())
+				return
+			}
+		}
+
+		c.JSON(http.StatusOK, gin.H{"needs_setup": true})
 		return
 	}
 
@@ -109,17 +137,103 @@ func (h *authHandler) GoogleCallback(c *gin.Context) {
 		lifespan = 7 * 24 * time.Hour
 	}
 	maxAge := int(lifespan / time.Second)
-	c.SetCookie("oauth_state", "", -1, "/", "", cookieSecure(), true)
-	setAuthCookie(c, "access_token", access, 15*60)
-	setAuthCookie(c, "refresh_token", refresh, maxAge)
-	c.SetCookie("oauth_remember", "", -1, "/", "", cookieSecure(), true)
+	setAuthCookieWithSameSite(c, "oauth_setup_token", "", -1, sameSite)
+	setAuthCookie(c, "access_token", result.AccessToken, 15*60)
+	setAuthCookie(c, "refresh_token", result.RefreshToken, maxAge)
 
-	if config.Cfg.FrontendRedirectURL != "" {
-		if target, err := url.Parse(config.Cfg.FrontendRedirectURL); err == nil {
+	if frontendRedirect != "" {
+		if target, err := url.Parse(frontendRedirect); err == nil {
 			c.Redirect(http.StatusTemporaryRedirect, target.String())
 			return
 		}
 	}
+
+	c.JSON(http.StatusOK, gin.H{"access_token": result.AccessToken})
+}
+
+// GoogleSetupInfo godoc
+// @Summary Ambil data awal pendaftaran Google OAuth
+// @Tags Auth
+// @Produce json
+// @Success 200 {object} auth.GoogleSetupInfoResponse
+// @Failure 401 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Router /auth/google/setup [get]
+func (h *authHandler) GoogleSetupInfo(c *gin.Context) {
+	setupToken, err := c.Cookie("oauth_setup_token")
+	if err != nil || setupToken == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": auth.ErrInvalidGoogleSetupToken.Error()})
+		return
+	}
+	if decoded, decErr := url.QueryUnescape(setupToken); decErr == nil {
+		setupToken = decoded
+	}
+
+	info, err := h.authService.GetGoogleSetupInfo(setupToken)
+	if err != nil {
+		setAuthCookieWithSameSite(c, "oauth_setup_token", "", -1, oauthCookieSameSite())
+		status := http.StatusUnauthorized
+		if errors.Is(err, auth.ErrOAuthEmailAlreadyRegistered) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, info)
+}
+
+// GoogleComplete godoc
+// @Summary Selesaikan pendaftaran user pertama kali via Google OAuth
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param request body auth.GoogleCompleteRequest true "Username dan password baru"
+// @Success 200 {object} AccessTokenResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 401 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Router /auth/google/complete [post]
+func (h *authHandler) GoogleComplete(c *gin.Context) {
+	setupToken, err := c.Cookie("oauth_setup_token")
+	if err != nil || setupToken == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": auth.ErrInvalidGoogleSetupToken.Error()})
+		return
+	}
+	if decoded, decErr := url.QueryUnescape(setupToken); decErr == nil {
+		setupToken = decoded
+	}
+
+	var req auth.GoogleCompleteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "input tidak valid"})
+		return
+	}
+
+	access, refresh, remember, _, err := h.authService.CompleteGoogleSetup(setupToken, req)
+	if err != nil {
+		if errors.Is(err, auth.ErrInvalidGoogleSetupToken) {
+			setAuthCookieWithSameSite(c, "oauth_setup_token", "", -1, oauthCookieSameSite())
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, auth.ErrOAuthEmailAlreadyRegistered) {
+			setAuthCookieWithSameSite(c, "oauth_setup_token", "", -1, oauthCookieSameSite())
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	lifespan := 4 * time.Hour
+	if remember {
+		lifespan = 7 * 24 * time.Hour
+	}
+	maxAge := int(lifespan / time.Second)
+	setAuthCookieWithSameSite(c, "oauth_setup_token", "", -1, oauthCookieSameSite())
+	setAuthCookie(c, "access_token", access, 15*60)
+	setAuthCookie(c, "refresh_token", refresh, maxAge)
 
 	c.JSON(http.StatusOK, gin.H{"access_token": access})
 }
