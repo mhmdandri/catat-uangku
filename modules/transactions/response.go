@@ -5,6 +5,7 @@ import (
 	"catatan-keuangan/modules/categories"
 	transactionlines "catatan-keuangan/modules/transaction_lines"
 	"math"
+	"sort"
 
 	"github.com/google/uuid"
 )
@@ -25,10 +26,19 @@ type TransactionResponse struct {
 	Attachments      []attachments.AttachmentResponse           `json:"attachments,omitempty"`
 }
 
+type CategoryExpenseSummary struct {
+	CategoryID uuid.UUID `json:"category_id"`
+	Name       string    `json:"name"`
+	Color      string    `json:"color"`
+	Icon       string    `json:"icon"`
+	Amount     float64   `json:"amount"`
+}
+
 type TransactionSummary struct {
-	TotalCount   int64   `json:"totalCount"`
-	TotalIncome  float64 `json:"totalIncome"`
-	TotalExpense float64 `json:"totalExpense"`
+	TotalCount        int64                    `json:"totalCount"`
+	TotalIncome       float64                  `json:"totalIncome"`
+	TotalExpense      float64                  `json:"totalExpense"`
+	ExpenseByCategory []CategoryExpenseSummary `json:"expense_by_category"`
 }
 
 type TransactionPagination struct {
@@ -67,17 +77,60 @@ func FormatTransactionResponses(ts []Transactions) []TransactionResponse {
 func BuildTransactionSummary(ts []Transactions) TransactionSummary {
 	var totalIncome float64
 	var totalExpense float64
+	byCategory := make(map[uuid.UUID]*CategoryExpenseSummary)
+
 	for _, t := range ts {
 		switch t.Type {
 		case "income":
 			totalIncome += t.TotalAmount
 		case "expense":
-			totalExpense += math.Abs(t.TotalAmount)
+			amt := math.Abs(t.TotalAmount)
+			totalExpense += amt
+			catID := t.CategoryID
+			if catID == uuid.Nil {
+				catID = t.Category.ID
+			}
+			entry, exists := byCategory[catID]
+			if !exists {
+				name := t.Category.Name
+				if name == "" {
+					name = "Lainnya"
+				}
+				color := "#6B7280"
+				if t.Category.Color != nil && *t.Category.Color != "" {
+					color = *t.Category.Color
+				}
+				icon := t.Category.Icon
+				if icon == "" {
+					icon = "Circle"
+				}
+				entry = &CategoryExpenseSummary{
+					CategoryID: catID,
+					Name:       name,
+					Color:      color,
+					Icon:       icon,
+				}
+				byCategory[catID] = entry
+			}
+			entry.Amount += amt
 		}
 	}
+
+	expenseByCategory := make([]CategoryExpenseSummary, 0, len(byCategory))
+	for _, entry := range byCategory {
+		expenseByCategory = append(expenseByCategory, *entry)
+	}
+	sort.Slice(expenseByCategory, func(i, j int) bool {
+		if expenseByCategory[i].Amount != expenseByCategory[j].Amount {
+			return expenseByCategory[i].Amount > expenseByCategory[j].Amount
+		}
+		return expenseByCategory[i].Name < expenseByCategory[j].Name
+	})
+
 	return TransactionSummary{
-		TotalCount:   int64(len(ts)),
-		TotalIncome:  totalIncome,
-		TotalExpense: totalExpense,
+		TotalCount:        int64(len(ts)),
+		TotalIncome:       totalIncome,
+		TotalExpense:      totalExpense,
+		ExpenseByCategory: expenseByCategory,
 	}
 }

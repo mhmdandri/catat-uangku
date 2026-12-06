@@ -1,6 +1,7 @@
 package transactions
 
 import (
+	"catatan-keuangan/modules/categories"
 	groupmembers "catatan-keuangan/modules/group_members"
 	"testing"
 	"time"
@@ -95,5 +96,56 @@ func TestGetTransactionByGroupIDPaginated(t *testing.T) {
 	}
 	if userRes.Pagination.TotalPages != 3 {
 		t.Fatalf("expected 3 total pages, got %+v", userRes.Pagination)
+	}
+}
+
+func TestBuildTransactionSummaryIncludesExpenseByCategory(t *testing.T) {
+	foodID := uuid.New()
+	transportID := uuid.New()
+	incomeCatID := uuid.New()
+	foodColor := "#EF4444"
+
+	summary := BuildTransactionSummary([]Transactions{
+		{
+			ID:          uuid.New(),
+			CategoryID:  foodID,
+			Type:        "expense",
+			TotalAmount: 40000,
+			Category:    categories.Category{ID: foodID, Name: "Makanan", Color: &foodColor, Icon: "Utensils"},
+		},
+		{
+			ID:          uuid.New(),
+			CategoryID:  transportID,
+			Type:        "expense",
+			TotalAmount: 90000,
+			Category:    categories.Category{ID: transportID, Name: "Transport"},
+		},
+		{
+			ID:          uuid.New(),
+			CategoryID:  foodID,
+			Type:        "expense",
+			TotalAmount: 25000,
+			Category:    categories.Category{ID: foodID, Name: "Makanan", Color: &foodColor, Icon: "Utensils"},
+		},
+		{
+			ID:          uuid.New(),
+			CategoryID:  incomeCatID,
+			Type:        "income",
+			TotalAmount: 500000,
+			Category:    categories.Category{ID: incomeCatID, Name: "Gaji"},
+		},
+	})
+
+	if summary.TotalIncome != 500000 || summary.TotalExpense != 155000 || summary.TotalCount != 4 {
+		t.Fatalf("unexpected totals: %+v", summary)
+	}
+	if len(summary.ExpenseByCategory) != 2 {
+		t.Fatalf("expected 2 expense categories, got %d", len(summary.ExpenseByCategory))
+	}
+	if summary.ExpenseByCategory[0].Name != "Transport" || summary.ExpenseByCategory[0].Amount != 90000 || summary.ExpenseByCategory[0].Color != "#6B7280" {
+		t.Fatalf("unexpected top expense category: %+v", summary.ExpenseByCategory[0])
+	}
+	if summary.ExpenseByCategory[1].Name != "Makanan" || summary.ExpenseByCategory[1].Amount != 65000 {
+		t.Fatalf("unexpected second expense category: %+v", summary.ExpenseByCategory[1])
 	}
 }

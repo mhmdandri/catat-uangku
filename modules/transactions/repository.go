@@ -141,6 +141,18 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 		filteredCount = summary.TotalCount
 	}
 
+	categoryRows := make([]CategoryExpenseSummary, 0)
+	if err := r.db.Table("transactions t").
+		Select("c.id AS category_id, c.name AS name, COALESCE(NULLIF(c.color, ''), '#6B7280') AS color, COALESCE(NULLIF(c.icon, ''), 'Circle') AS icon, COALESCE(SUM(ABS(t.total_amount)), 0) AS amount").
+		Joins("JOIN categories c ON c.id = t.category_id").
+		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ?", scopeID, "expense", startDate, endDate).
+		Group("c.id, c.name, c.color, c.icon").
+		Order("amount DESC").
+		Scan(&categoryRows).Error; err != nil {
+		return nil, TransactionSummary{}, 0, err
+	}
+	summary.ExpenseByCategory = categoryRows
+
 	filteredQuery := r.db.Model(&Transactions{}).
 		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate)
 	if txType == "income" || txType == "expense" {
