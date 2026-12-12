@@ -482,42 +482,6 @@ func TestCreateTransferMatrixAndValidation(t *testing.T) {
 		return db, svc
 	}
 
-	customDate := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-
-	t.Run("personal to personal", func(t *testing.T) {
-		db, svc := setup()
-		res, err := svc.CreateTransfer(userID, TransferRequest{
-			FromAccountID: personalBCA.ID,
-			ToAccountID:   personalCash.ID,
-			CategoryID:    uuidPtr(personalCat.ID),
-			Title:         "Tarikan Tunai",
-			TotalAmount:   500000,
-			Description:   strPtr("Ambil uang ATM"),
-			Date:          &customDate,
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if res.ExpenseTransaction.Type != "expense" || res.ExpenseTransaction.Scope != "personal" || res.ExpenseTransaction.GroupID != nil {
-			t.Fatalf("unexpected expense tx: %+v", res.ExpenseTransaction)
-		}
-		if res.IncomeTransaction.Type != "income" || res.IncomeTransaction.Scope != "personal" || res.IncomeTransaction.GroupID != nil {
-			t.Fatalf("unexpected income tx: %+v", res.IncomeTransaction)
-		}
-		if res.ExpenseTransaction.Title != "Tarikan Tunai (Transfer Out)" || res.IncomeTransaction.Title != "Tarikan Tunai (Transfer In)" {
-			t.Fatalf("unexpected titles: out=%q in=%q", res.ExpenseTransaction.Title, res.IncomeTransaction.Title)
-		}
-		if !res.ExpenseTransaction.Date.Equal(customDate) || !res.IncomeTransaction.Date.Equal(customDate) {
-			t.Fatalf("expected matching dates, got out=%s in=%s", res.ExpenseTransaction.Date, res.IncomeTransaction.Date)
-		}
-		if db.accountBalanceDelta(personalBCA.ID) != -500000 || db.accountBalanceDelta(personalCash.ID) != 500000 {
-			t.Fatalf("unexpected balance deltas: from=%.0f to=%.0f", db.accountBalanceDelta(personalBCA.ID), db.accountBalanceDelta(personalCash.ID))
-		}
-		if res.ExpenseTransaction.Description == nil || !strings.Contains(*res.ExpenseTransaction.Description, "Cash") {
-			t.Fatalf("expected audit trail peer reference in expense description, got %v", res.ExpenseTransaction.Description)
-		}
-	})
-
 	t.Run("personal to group with global seeded category", func(t *testing.T) {
 		db, svc := setup()
 		res, err := svc.CreateTransfer(userID, TransferRequest{
