@@ -84,18 +84,16 @@ func (r *repository) GetTransactionByAccountID(accountID uuid.UUID, startDate, e
 }
 
 func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
-	{
-		var transactions []Transactions
-		err := r.db.
-			Preload("Category").
-			Preload("TransactionLines").
-			Preload("TransactionLines.Accounts").
-			Preload("Attachments").
-			Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate).
-			Order("created_at DESC").
-			Find(&transactions).Error
-		return transactions, err
-	}
+	var transactions []Transactions
+	err := r.db.
+		Preload("Category").
+		Preload("TransactionLines").
+		Preload("TransactionLines.Accounts").
+		Preload("Attachments").
+		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate).
+		Order("created_at DESC").
+		Find(&transactions).Error
+	return transactions, err
 }
 
 func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
@@ -117,7 +115,7 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	var summaryRows []summaryRow
 	if err := r.db.Model(&Transactions{}).
 		Select("type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN type = 'expense' THEN ABS(total_amount) ELSE total_amount END), 0) AS total_amount").
-		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate).
+		Where(scopeCol+" = ? AND date >= ? AND date < ? AND is_transfer = ?", scopeID, startDate, endDate, false).
 		Group("type").
 		Scan(&summaryRows).Error; err != nil {
 		return nil, TransactionSummary{}, 0, err
@@ -133,19 +131,13 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 		case "expense":
 			summary.TotalExpense += row.TotalAmount
 		}
-		if txType == row.Type {
-			filteredCount = row.Count
-		}
-	}
-	if txType != "income" && txType != "expense" {
-		filteredCount = summary.TotalCount
 	}
 
 	categoryRows := make([]CategoryExpenseSummary, 0)
 	if err := r.db.Table("transactions t").
 		Select("c.id AS category_id, c.name AS name, COALESCE(NULLIF(c.color, ''), '#6B7280') AS color, COALESCE(NULLIF(c.icon, ''), 'Circle') AS icon, COALESCE(SUM(ABS(t.total_amount)), 0) AS amount").
 		Joins("JOIN categories c ON c.id = t.category_id").
-		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ?", scopeID, "expense", startDate, endDate).
+		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", scopeID, "expense", startDate, endDate, false).
 		Group("c.id, c.name, c.color, c.icon").
 		Order("amount DESC").
 		Scan(&categoryRows).Error; err != nil {
@@ -153,27 +145,28 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	}
 	summary.ExpenseByCategory = categoryRows
 
-	filteredQuery := r.db.Model(&Transactions{}).
+	// List query: include transfers so they remain visible in transaction history.
+	dataQuery := r.db.Model(&Transactions{}).
 		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate)
 	if txType == "income" || txType == "expense" {
-		filteredQuery = filteredQuery.Where("type = ?", txType)
+		dataQuery = dataQuery.Where("type = ?", txType)
 	}
 
 	trimmedSearch := strings.TrimSpace(search)
 	if trimmedSearch != "" {
 		pattern := "%" + likeEscaper.Replace(strings.ToLower(trimmedSearch)) + "%"
-		filteredQuery = filteredQuery.Where(
-			`(LOWER(transactions.title) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(c.name) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(a.name) LIKE ? ESCAPE '\'))`,
-			pattern, pattern, pattern, pattern,
-		)
-		if err := filteredQuery.Count(&filteredCount).Error; err != nil {
-			return nil, TransactionSummary{}, 0, err
-		}
+		searchClause := `(LOWER(transactions.title) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(c.name) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(a.name) LIKE ? ESCAPE '\'))`
+		dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern)
+	}
+
+	// Pagination count must match the displayed history, including transfer rows.
+	if err := dataQuery.Count(&filteredCount).Error; err != nil {
+		return nil, TransactionSummary{}, 0, err
 	}
 
 	var transactions []Transactions
 	offset := (page - 1) * limit
-	err := filteredQuery.
+	err := dataQuery.
 		Preload("Category").
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").

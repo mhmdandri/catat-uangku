@@ -20,6 +20,7 @@ type TransactionResponse struct {
 	Type             string                                     `json:"type"`
 	TotalAmount      float64                                    `json:"total_amount"`
 	Scope            string                                     `json:"scope"`
+	IsTransfer       bool                                       `json:"is_transfer"`
 	Description      *string                                    `json:"description,omitempty"`
 	Category         categories.CategoryMini                    `json:"category"`
 	TransactionLines []transactionlines.TransactionLineResponse `json:"transaction_lines,omitempty"`
@@ -59,6 +60,7 @@ func FormatTransactionResponse(t Transactions) TransactionResponse {
 		Type:             t.Type,
 		TotalAmount:      t.TotalAmount,
 		Scope:            t.Scope,
+		IsTransfer:       t.IsTransfer,
 		Description:      t.Description,
 		Category:         categories.FormatCategoryMini(t.Category),
 		TransactionLines: transactionlines.FormatTransactionLineResponses(t.TransactionLines),

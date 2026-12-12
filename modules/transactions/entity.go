@@ -19,6 +19,7 @@ type Transactions struct {
 	Type            string     `gorm:"type:varchar(50);not null" json:"type"`
 	TotalAmount     float64    `gorm:"not null" json:"total_amount"`
 	Scope           string     `gorm:"type:varchar(50);not null" json:"scope"`
+	IsTransfer      bool       `gorm:"not null;default:false" json:"is_transfer"`
 	PrivateToUserID *uuid.UUID `gorm:"type:uuid;index" json:"private_to_user_id,omitempty"`
 	Description     *string    `gorm:"type:text" json:"description,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`

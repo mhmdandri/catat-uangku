@@ -591,6 +591,7 @@ func createTransferLeg(tx *gorm.DB, p transferLegParams) (Transactions, error) {
 		Type:            p.txType,
 		TotalAmount:     p.amount,
 		Scope:           p.scope,
+		IsTransfer:      true,
 		Description:     p.description,
 	}
 	created, err := NewRepository(tx).Create(trx)
