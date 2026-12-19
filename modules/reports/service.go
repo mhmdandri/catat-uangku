@@ -125,13 +125,21 @@ func (s *service) buildPersonalReport(
 
 	summary, expenseCats, incomeCats, accountItems := aggregateScopedReport(accs, txs)
 
+	// Filter out transfer transactions from the response list
+	filteredTxs := make([]transactions.Transactions, 0, len(txs))
+	for _, tx := range txs {
+		if !tx.IsTransfer {
+			filteredTxs = append(filteredTxs, tx)
+		}
+	}
+
 	return PersonalReport{
 		Summary:           summary,
 		MonthlyTrend:      buildMonthlyTrend(trendAnchorMonthStart, months, metrics),
 		ExpenseByCategory: expenseCats,
 		IncomeByCategory:  incomeCats,
 		Accounts:          accountItems,
-		Transactions:      transactions.FormatTransactionResponses(txs),
+		Transactions:      transactions.FormatTransactionResponses(filteredTxs),
 	}, nil
 }
 
@@ -165,6 +173,14 @@ func (s *service) buildGroupReport(
 		}
 	}
 
+	// Filter out transfer transactions from the response list
+	filteredTxs := make([]transactions.Transactions, 0, len(txs))
+	for _, tx := range txs {
+		if !tx.IsTransfer {
+			filteredTxs = append(filteredTxs, tx)
+		}
+	}
+
 	return GroupReport{
 		GroupID:           g.ID.String(),
 		GroupName:         g.Name,
@@ -177,7 +193,7 @@ func (s *service) buildGroupReport(
 		IncomeByCategory:  incomeCats,
 		Accounts:          accountItems,
 		MemberBreakdown:   buildMemberBreakdown(g, txs),
-		Transactions:      transactions.FormatTransactionResponses(txs),
+		Transactions:      transactions.FormatTransactionResponses(filteredTxs),
 	}, nil
 }
 

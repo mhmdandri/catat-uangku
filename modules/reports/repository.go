@@ -37,7 +37,7 @@ func NewRepository(db *gorm.DB) *repository {
 func (r *repository) CountPersonalTransactions(userID uuid.UUID) (int64, error) {
 	var count int64
 	err := r.db.Model(&transactions.Transactions{}).
-		Where("scope = ? AND created_by_user_id = ?", "personal", userID).
+		Where("scope = ? AND created_by_user_id = ? AND is_transfer = ?", "personal", userID, false).
 		Count(&count).Error
 	return count, err
 }
@@ -48,7 +48,7 @@ func (r *repository) CountGroupTransactions(groupIDs []uuid.UUID) (int64, error)
 	}
 	var count int64
 	err := r.db.Model(&transactions.Transactions{}).
-		Where("scope = ? AND group_id IN ?", "group", groupIDs).
+		Where("scope = ? AND group_id IN ? AND is_transfer = ?", "group", groupIDs, false).
 		Count(&count).Error
 	return count, err
 }
@@ -80,7 +80,7 @@ func (r *repository) GetPersonalTransactions(userID uuid.UUID, startDate, endDat
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("scope = ? AND created_by_user_id = ? AND date >= ? AND date < ?", "personal", userID, startDate, endDate).
+		Where("scope = ? AND created_by_user_id = ? AND date >= ? AND date < ? AND is_transfer = ?", "personal", userID, startDate, endDate, false).
 		Order("date DESC, created_at DESC").
 		Find(&list).Error
 	return list, err
@@ -93,7 +93,7 @@ func (r *repository) GetGroupTransactions(groupID uuid.UUID, startDate, endDate 
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("scope = ? AND group_id = ? AND date >= ? AND date < ?", "group", groupID, startDate, endDate).
+		Where("scope = ? AND group_id = ? AND date >= ? AND date < ? AND is_transfer = ?", "group", groupID, startDate, endDate, false).
 		Order("date DESC, created_at DESC").
 		Find(&list).Error
 	return list, err
