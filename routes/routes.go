@@ -11,6 +11,7 @@ import (
 	"catatan-keuangan/modules/dashboard"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
+	"catatan-keuangan/modules/reports"
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
 	"catatan-keuangan/modules/users"
@@ -34,6 +35,9 @@ func InitRoutes(r *gin.Engine) {
 	groupRepository := groups.NewRepository(database.DB)
 	groupService := groups.NewService(groupRepository, database.DB)
 	groupHandler := handler.NewGroupHandler(groupService)
+	reportRepository := reports.NewRepository(database.DB)
+	reportService := reports.NewService(reportRepository, groupRepository)
+	reportHandler := handler.NewReportHandler(reportService)
 	invitationRepository := invitations.NewRepository(database.DB)
 	invitationService := invitations.NewService(invitationRepository, database.DB)
 	invitationHandler := handler.NewInvitationHandler(invitationService)
@@ -64,6 +68,7 @@ func InitRoutes(r *gin.Engine) {
 		v1.Use(middleware.AuthMiddleware())
 		v1.GET("/auth/me", authHandler.Me)
 		v1.GET("/dashboard/summary", dashboardHandler.GetSummary)
+		v1.GET("/reports/financial", reportHandler.GetFinancialReport)
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)
 		v1.POST("/profile/avatar", userProfileHandler.UploadAvatar)
