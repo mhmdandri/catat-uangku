@@ -228,18 +228,21 @@ func (h *transactionHandler) GetTransactionsByAccountID(c *gin.Context) {
 
 type transactionListQuery struct {
 	txType      string
+	scope       string
 	search      string
 	page        int
 	limit       int
 	isPaginated bool
 }
 
-func parseTransactionListQuery(c *gin.Context, allowSearch bool) (transactionListQuery, bool) {
+func parseTransactionListQuery(c *gin.Context, allowUserFilters bool) (transactionListQuery, bool) {
 	pageParam := strings.TrimSpace(c.Query("page"))
 	limitParam := strings.TrimSpace(c.Query("limit"))
 	typeParam := strings.TrimSpace(strings.ToLower(c.Query("type")))
+	scopeParam := ""
 	searchParam := ""
-	if allowSearch {
+	if allowUserFilters {
+		scopeParam = strings.TrimSpace(strings.ToLower(c.Query("scope")))
 		searchParam = strings.TrimSpace(c.Query("q"))
 	}
 
@@ -251,7 +254,15 @@ func parseTransactionListQuery(c *gin.Context, allowSearch bool) (transactionLis
 		typeParam = ""
 	}
 
-	isPaginated := pageParam != "" || limitParam != "" || typeParam != "" || searchParam != ""
+	if scopeParam != "" && scopeParam != "all" && scopeParam != "personal" && scopeParam != "group" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope tidak valid, gunakan all, personal, atau group"})
+		return transactionListQuery{}, false
+	}
+	if scopeParam == "all" {
+		scopeParam = ""
+	}
+
+	isPaginated := pageParam != "" || limitParam != "" || typeParam != "" || scopeParam != "" || searchParam != ""
 	page := 1
 	limit := 5
 	if isPaginated {
@@ -275,6 +286,7 @@ func parseTransactionListQuery(c *gin.Context, allowSearch bool) (transactionLis
 
 	return transactionListQuery{
 		txType:      typeParam,
+		scope:       scopeParam,
 		search:      searchParam,
 		page:        page,
 		limit:       limit,
@@ -383,7 +395,7 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 		return
 	}
 	if listQuery.isPaginated {
-		res, err := h.transactionService.GetTransactionByUserIDPaginated(requesterID, startDate, endDate, listQuery.txType, listQuery.search, listQuery.page, listQuery.limit)
+		res, err := h.transactionService.GetTransactionByUserIDPaginated(requesterID, startDate, endDate, listQuery.txType, listQuery.scope, listQuery.search, listQuery.page, listQuery.limit)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Gagal mengambil data transactions",

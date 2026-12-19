@@ -11,6 +11,7 @@ import (
 
 type stubPaginatedGroupRepo struct {
 	gotType   string
+	gotScope  string
 	gotSearch string
 	gotPage   int
 	gotLimit  int
@@ -34,8 +35,9 @@ func (r *stubPaginatedGroupRepo) GetTransactionByAccountID(uuid.UUID, time.Time,
 func (r *stubPaginatedGroupRepo) GetTransactionByUserID(uuid.UUID, time.Time, time.Time) ([]Transactions, error) {
 	return nil, nil
 }
-func (r *stubPaginatedGroupRepo) GetTransactionByUserIDPaginated(_ uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *stubPaginatedGroupRepo) GetTransactionByUserIDPaginated(_ uuid.UUID, _ time.Time, _ time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
 	r.gotType = txType
+	r.gotScope = scope
 	r.gotSearch = search
 	r.gotPage = page
 	r.gotLimit = limit
@@ -87,12 +89,12 @@ func TestGetTransactionByGroupIDPaginated(t *testing.T) {
 		t.Fatalf("expected forbidden error for non-member")
 	}
 
-	userRes, err := svc.GetTransactionByUserIDPaginated(userID, start, end, "income", "gaji", 2, 5)
+	userRes, err := svc.GetTransactionByUserIDPaginated(userID, start, end, "income", "personal", "gaji", 2, 5)
 	if err != nil {
 		t.Fatalf("unexpected user pagination error: %v", err)
 	}
-	if repo.gotType != "income" || repo.gotSearch != "gaji" || repo.gotPage != 2 || repo.gotLimit != 5 {
-		t.Fatalf("unexpected repo args: type=%q search=%q page=%d limit=%d", repo.gotType, repo.gotSearch, repo.gotPage, repo.gotLimit)
+	if repo.gotType != "income" || repo.gotScope != "personal" || repo.gotSearch != "gaji" || repo.gotPage != 2 || repo.gotLimit != 5 {
+		t.Fatalf("unexpected repo args: type=%q scope=%q search=%q page=%d limit=%d", repo.gotType, repo.gotScope, repo.gotSearch, repo.gotPage, repo.gotLimit)
 	}
 	if userRes.Pagination.TotalPages != 3 {
 		t.Fatalf("expected 3 total pages, got %+v", userRes.Pagination)

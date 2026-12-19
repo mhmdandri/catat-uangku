@@ -16,7 +16,7 @@ type Repository interface {
 	Update(ID uuid.UUID, transaction Transactions) (Transactions, error)
 	GetTransactionByAccountID(accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
-	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
+	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 	GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 }
@@ -97,25 +97,29 @@ func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDa
 }
 
 func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", page, limit)
+	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", "", page, limit)
 }
 
-func (r *repository) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	return r.getScopedTransactionsPaginated("created_by_user_id", userID, startDate, endDate, txType, search, page, limit)
+func (r *repository) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	return r.getScopedTransactionsPaginated("created_by_user_id", userID, startDate, endDate, txType, scope, search, page, limit)
 }
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uuid.UUID, startDate, endDate time.Time, txType, txScope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
 	type summaryRow struct {
 		Type        string
 		Count       int64
 		TotalAmount float64
 	}
 	var summaryRows []summaryRow
-	if err := r.db.Model(&Transactions{}).
+	summaryQuery := r.db.Model(&Transactions{}).
 		Select("type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN type = 'expense' THEN ABS(total_amount) ELSE total_amount END), 0) AS total_amount").
-		Where(scopeCol+" = ? AND date >= ? AND date < ? AND is_transfer = ?", scopeID, startDate, endDate, false).
+		Where(scopeCol+" = ? AND date >= ? AND date < ? AND is_transfer = ?", scopeID, startDate, endDate, false)
+	if txScope == "personal" || txScope == "group" {
+		summaryQuery = summaryQuery.Where("scope = ?", txScope)
+	}
+	if err := summaryQuery.
 		Group("type").
 		Scan(&summaryRows).Error; err != nil {
 		return nil, TransactionSummary{}, 0, err
@@ -134,10 +138,14 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	}
 
 	categoryRows := make([]CategoryExpenseSummary, 0)
-	if err := r.db.Table("transactions t").
+	categoryQuery := r.db.Table("transactions t").
 		Select("c.id AS category_id, c.name AS name, COALESCE(NULLIF(c.color, ''), '#6B7280') AS color, COALESCE(NULLIF(c.icon, ''), 'Circle') AS icon, COALESCE(SUM(ABS(t.total_amount)), 0) AS amount").
 		Joins("JOIN categories c ON c.id = t.category_id").
-		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", scopeID, "expense", startDate, endDate, false).
+		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", scopeID, "expense", startDate, endDate, false)
+	if txScope == "personal" || txScope == "group" {
+		categoryQuery = categoryQuery.Where("t.scope = ?", txScope)
+	}
+	if err := categoryQuery.
 		Group("c.id, c.name, c.color, c.icon").
 		Order("amount DESC").
 		Scan(&categoryRows).Error; err != nil {
@@ -150,6 +158,9 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate)
 	if txType == "income" || txType == "expense" {
 		dataQuery = dataQuery.Where("type = ?", txType)
+	}
+	if txScope == "personal" || txScope == "group" {
+		dataQuery = dataQuery.Where("scope = ?", txScope)
 	}
 
 	trimmedSearch := strings.TrimSpace(search)

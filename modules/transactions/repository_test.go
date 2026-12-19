@@ -114,7 +114,7 @@ func TestGetTransactionByUserIDPaginatedSearchQuery(t *testing.T) {
 	repo := NewRepository(gdb)
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	items, _, total, err := repo.GetTransactionByUserIDPaginated(uuid.New(), start, end, "expense", "Kopi_50%", 1, 5)
+	items, _, total, err := repo.GetTransactionByUserIDPaginated(uuid.New(), start, end, "expense", "group", "Kopi_50%", 1, 5)
 	if err != nil {
 		t.Fatalf("GetTransactionByUserIDPaginated failed: %v", err)
 	}
@@ -137,6 +137,9 @@ func TestGetTransactionByUserIDPaginatedSearchQuery(t *testing.T) {
 
 	wantPattern := `%kopi\_50\%%`
 	for _, rec := range []*sqlRecord{countRec, findRec} {
+		if !strings.Contains(rec.query, "scope =") {
+			t.Fatalf("expected scope filter clause in query: %s", rec.query)
+		}
 		if !strings.Contains(rec.query, "LOWER(COALESCE(transactions.title, '')) LIKE") {
 			t.Fatalf("expected title search clause in query: %s", rec.query)
 		}

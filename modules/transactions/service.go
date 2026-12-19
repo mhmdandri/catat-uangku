@@ -38,7 +38,7 @@ type Service interface {
 	Update(userID, ID uuid.UUID, transactionReq TransactionRequest) (Transactions, error)
 	GetTransactionByAccountID(userID, accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
-	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
+	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error)
 }
@@ -343,9 +343,9 @@ func (s *service) GetTransactionByUserID(userID uuid.UUID, startDate, endDate ti
 	return transactions, nil
 }
 
-func (s *service) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error) {
+func (s *service) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) (PaginatedGroupTransactionsResult, error) {
 	page, limit = normalizePagination(page, limit)
-	items, summary, totalItems, err := s.repository.GetTransactionByUserIDPaginated(userID, startDate, endDate, txType, search, page, limit)
+	items, summary, totalItems, err := s.repository.GetTransactionByUserIDPaginated(userID, startDate, endDate, txType, scope, search, page, limit)
 	if err != nil {
 		return PaginatedGroupTransactionsResult{}, err
 	}

@@ -143,15 +143,31 @@ func TestGetTransactionByUserIDPagination(t *testing.T) {
 	})
 	r.GET("/transactions/user/:id", h.GetTransactionByUserID)
 
-	req := httptest.NewRequest(http.MethodGet, "/transactions/user/"+userID.String()+"?page=1&limit=5&type=expense&q=kopi", nil)
+	req := httptest.NewRequest(http.MethodGet, "/transactions/user/"+userID.String()+"?page=1&limit=5&type=expense&scope=group&q=kopi", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
 	}
-	if svc.gotUserID != userID || svc.gotUserPage != 1 || svc.gotUserLimit != 5 || svc.gotUserType != "expense" || svc.gotUserSearch != "kopi" {
-		t.Fatalf("unexpected forwarded user params: user=%s page=%d limit=%d type=%q q=%q", svc.gotUserID, svc.gotUserPage, svc.gotUserLimit, svc.gotUserType, svc.gotUserSearch)
+	if svc.gotUserID != userID || svc.gotUserPage != 1 || svc.gotUserLimit != 5 || svc.gotUserType != "expense" || svc.gotUserScope != "group" || svc.gotUserSearch != "kopi" {
+		t.Fatalf("unexpected forwarded user params: user=%s page=%d limit=%d type=%q scope=%q q=%q", svc.gotUserID, svc.gotUserPage, svc.gotUserLimit, svc.gotUserType, svc.gotUserScope, svc.gotUserSearch)
+	}
+
+	// scope=all normalizes to empty string
+	allReq := httptest.NewRequest(http.MethodGet, "/transactions/user/"+userID.String()+"?page=1&limit=5&scope=all", nil)
+	allRec := httptest.NewRecorder()
+	r.ServeHTTP(allRec, allReq)
+	if allRec.Code != http.StatusOK || svc.gotUserScope != "" {
+		t.Fatalf("expected 200 with empty normalized scope, got status=%d scope=%q", allRec.Code, svc.gotUserScope)
+	}
+
+	// Invalid scope must return 400
+	badScopeReq := httptest.NewRequest(http.MethodGet, "/transactions/user/"+userID.String()+"?scope=company", nil)
+	badScopeRec := httptest.NewRecorder()
+	r.ServeHTTP(badScopeRec, badScopeReq)
+	if badScopeRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid scope, got %d", badScopeRec.Code)
 	}
 
 	// Cross-user access must still return 403

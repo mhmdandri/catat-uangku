@@ -24,6 +24,7 @@ type stubTxService struct {
 	gotGroupPage  int
 	gotGroupLimit int
 	gotUserSearch string
+	gotUserScope  string
 	gotUserType   string
 	gotUserPage   int
 	gotUserLimit  int
@@ -56,9 +57,10 @@ func (s *stubTxService) GetTransactionByAccountID(uuid.UUID, uuid.UUID, time.Tim
 func (s *stubTxService) GetTransactionByUserID(uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
 	return nil, nil
 }
-func (s *stubTxService) GetTransactionByUserIDPaginated(userID uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) (transactions.PaginatedGroupTransactionsResult, error) {
+func (s *stubTxService) GetTransactionByUserIDPaginated(userID uuid.UUID, _ time.Time, _ time.Time, txType, scope, search string, page, limit int) (transactions.PaginatedGroupTransactionsResult, error) {
 	s.gotUserID = userID
 	s.gotUserType = txType
+	s.gotUserScope = scope
 	s.gotUserSearch = search
 	s.gotUserPage = page
 	s.gotUserLimit = limit
