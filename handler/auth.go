@@ -16,10 +16,16 @@ import (
 
 type authHandler struct {
 	authService auth.Service
+	turnstile   *auth.TurnstileVerifier
 }
 
 func NewAuthHandler(authService auth.Service) *authHandler {
-	return &authHandler{authService}
+	return &authHandler{authService: authService, turnstile: auth.NewTurnstileVerifierFromEnv()}
+}
+
+type registerBody struct {
+	users.UserRequest
+	TurnstileToken string `json:"turnstile_token"`
 }
 
 // GoogleLogin godoc
@@ -248,13 +254,18 @@ func (h *authHandler) GoogleComplete(c *gin.Context) {
 // @Failure 400 {object} ErrorResponse
 // @Router /auth/register [post]
 func (h *authHandler) Register(c *gin.Context) {
-	var registerRequest users.UserRequest
-	if err := c.ShouldBindJSON(&registerRequest); err != nil {
+	var body registerBody
+	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "input tidak valid"})
 		return
 	}
 
-	user, err := h.authService.Register(registerRequest)
+	if err := h.turnstile.Verify(c.Request.Context(), body.TurnstileToken, c.ClientIP(), auth.TurnstileActionSignup); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	user, err := h.authService.Register(body.UserRequest)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
