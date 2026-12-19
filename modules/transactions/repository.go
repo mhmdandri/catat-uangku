@@ -155,18 +155,21 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	trimmedSearch := strings.TrimSpace(search)
 	if trimmedSearch != "" {
 		pattern := "%" + likeEscaper.Replace(strings.ToLower(trimmedSearch)) + "%"
-		searchClause := `(LOWER(transactions.title) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(c.name) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(a.name) LIKE ? ESCAPE '\'))`
-		dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern)
+		searchClause := `(LOWER(COALESCE(transactions.title, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR CAST(transactions.total_amount AS TEXT) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(COALESCE(a.name, '')) LIKE ? ESCAPE '\'))`
+		dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern, pattern)
 	}
 
+	// Isolate statement state so Count and Find do not share mutable GORM clauses.
+	baseQuery := dataQuery.Session(&gorm.Session{})
+
 	// Pagination count must match the displayed history, including transfer rows.
-	if err := dataQuery.Count(&filteredCount).Error; err != nil {
+	if err := baseQuery.Count(&filteredCount).Error; err != nil {
 		return nil, TransactionSummary{}, 0, err
 	}
 
 	var transactions []Transactions
 	offset := (page - 1) * limit
-	err := dataQuery.
+	err := baseQuery.
 		Preload("Category").
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
