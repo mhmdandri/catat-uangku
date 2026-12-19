@@ -5,8 +5,10 @@ import (
 	"catatan-keuangan/modules/common"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type categoryHandler struct {
@@ -71,8 +73,21 @@ func (h *categoryHandler) GetAllCategoriesHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	categoriesData, err := h.categoryService.GetAllCategories(userID)
+	var groupID *uuid.UUID
+	if rawGroupID := strings.TrimSpace(c.Query("group_id")); rawGroupID != "" {
+		parsed, err := uuid.Parse(rawGroupID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
+			return
+		}
+		groupID = &parsed
+	}
+	categoriesData, err := h.categoryService.GetAllCategories(userID, groupID)
 	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})

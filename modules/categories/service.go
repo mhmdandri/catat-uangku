@@ -9,7 +9,7 @@ import (
 
 type Service interface {
 	Create(userID uuid.UUID, categoryRequest CategoryRequest) (Category, error)
-	GetAllCategories(userID uuid.UUID) ([]Category, error)
+	GetAllCategories(userID uuid.UUID, groupID *uuid.UUID) ([]Category, error)
 }
 
 type service struct {
@@ -46,12 +46,35 @@ func (s *service) Create(userID uuid.UUID, categoryRequest CategoryRequest) (Cat
 	return newCategory, err
 }
 
-func (s *service) GetAllCategories(userID uuid.UUID) ([]Category, error) {
+func (s *service) GetAllCategories(userID uuid.UUID, groupID *uuid.UUID) ([]Category, error) {
 	var categories []Category
+
+	if groupID != nil {
+		if err := common.EnsureGroupMember(s.db, *groupID, userID); err != nil {
+			return nil, err
+		}
+		err := s.db.
+			Model(&Category{}).
+			Where(
+				"categories.group_id = ? OR (categories.group_id IS NULL AND categories.owner_user_id = ?) OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL)",
+				*groupID, userID,
+			).
+			Order("CASE WHEN categories.group_id IS NOT NULL THEN 0 WHEN categories.owner_user_id IS NOT NULL THEN 1 ELSE 2 END ASC").
+			Order("CASE WHEN categories.group_id IS NOT NULL OR categories.owner_user_id IS NOT NULL THEN categories.created_at END DESC NULLS LAST").
+			Order("categories.created_at ASC").
+			Find(&categories).Error
+		return categories, err
+	}
+
 	err := s.db.
 		Model(&Category{}).
-		Joins("LEFT JOIN group_members gm ON gm.group_id = categories.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
-		Where("categories.owner_user_id = ? OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL) OR gm.user_id IS NOT NULL", userID).
+		Where(
+			"categories.owner_user_id = ? OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL) OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = categories.group_id AND gm.user_id = ? AND gm.is_active = true)",
+			userID, userID,
+		).
+		Order("CASE WHEN categories.owner_user_id IS NOT NULL THEN 0 WHEN categories.group_id IS NOT NULL THEN 1 ELSE 2 END ASC").
+		Order("CASE WHEN categories.group_id IS NOT NULL OR categories.owner_user_id IS NOT NULL THEN categories.created_at END DESC NULLS LAST").
+		Order("categories.created_at ASC").
 		Find(&categories).Error
 	return categories, err
 }
