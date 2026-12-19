@@ -87,6 +87,20 @@ func TestTurnstileRejectsBadResults(t *testing.T) {
 	}
 }
 
+func TestTurnstileLoginActionAndCrossActionRejected(t *testing.T) {
+	v := newTestVerifier(t, jsonReply(map[string]any{
+		"success":  true,
+		"action":   "login",
+		"hostname": "uangku.mohaproject.tech",
+	}))
+	if err := v.Verify(context.Background(), "tok", "1.1.1.1", TurnstileActionLogin); err != nil {
+		t.Fatalf("expected login success, got %v", err)
+	}
+	if err := v.Verify(context.Background(), "tok", "1.1.1.1", TurnstileActionSignup); err != ErrTurnstileFailed {
+		t.Fatalf("expected cross-action signup to fail, got %v", err)
+	}
+}
+
 func TestTurnstileFailsClosedOnUpstreamError(t *testing.T) {
 	v := newTestVerifier(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

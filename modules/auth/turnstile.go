@@ -13,8 +13,11 @@ import (
 	"time"
 )
 
-// TurnstileActionSignup adalah action yang dipasang di widget form register.
-const TurnstileActionSignup = "signup"
+// Action Turnstile yang dipasang di widget form auth.
+const (
+	TurnstileActionSignup = "signup"
+	TurnstileActionLogin  = "login"
+)
 
 const (
 	turnstileSiteverifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"

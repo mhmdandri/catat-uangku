@@ -28,6 +28,11 @@ type registerBody struct {
 	TurnstileToken string `json:"turnstile_token"`
 }
 
+type loginBody struct {
+	auth.LoginRequest
+	TurnstileToken string `json:"turnstile_token"`
+}
+
 // GoogleLogin godoc
 // @Summary Dapatkan URL login Google
 // @Description Mengembalikan URL Google OAuth dan menyimpan state/remember di cookie.
@@ -284,18 +289,23 @@ func (h *authHandler) Register(c *gin.Context) {
 // @Failure 400 {object} ErrorResponse
 // @Router /auth/login [post]
 func (h *authHandler) Login(c *gin.Context) {
-	var loginRequest auth.LoginRequest
-	if err := c.ShouldBindJSON(&loginRequest); err != nil {
+	var body loginBody
+	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "input tidak valid"})
 		return
 	}
 
+	if err := h.turnstile.Verify(c.Request.Context(), body.TurnstileToken, c.ClientIP(), auth.TurnstileActionLogin); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
 	lifespan := 4 * time.Hour
-	if loginRequest.RememberMe {
+	if body.RememberMe {
 		lifespan = 7 * 24 * time.Hour
 	}
 
-	access, refresh, _, err := h.authService.Login(loginRequest)
+	access, refresh, _, err := h.authService.Login(body.LoginRequest)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
