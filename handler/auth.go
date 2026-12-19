@@ -5,6 +5,7 @@ import (
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/users"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -270,13 +271,17 @@ func (h *authHandler) Register(c *gin.Context) {
 		return
 	}
 
-	user, err := h.authService.Register(body.UserRequest)
+	user, err := h.authService.Register(c.Request.Context(), body.UserRequest)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{"data": users.FormatUserResponse(user)})
+	c.JSON(http.StatusCreated, gin.H{
+		"data":                  users.FormatUserResponse(user),
+		"requires_verification": user.EmailVerifiedAt == nil,
+		"message":               "Registrasi berhasil. Silakan cek email Anda untuk verifikasi akun.",
+	})
 }
 
 // Login godoc
@@ -307,6 +312,13 @@ func (h *authHandler) Login(c *gin.Context) {
 
 	access, refresh, _, err := h.authService.Login(body.LoginRequest)
 	if err != nil {
+		if errors.Is(err, auth.ErrEmailNotVerified) {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": err.Error(),
+				"code":  "EMAIL_NOT_VERIFIED",
+			})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -420,11 +432,67 @@ func (h *authHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 	if err := h.authService.ForgotPassword(c.Request.Context(), req.Email); err != nil {
+		log.Printf("[auth] gagal memproses forgot-password: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal memproses permintaan reset password"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Jika email terdaftar, instruksi reset password telah dikirim",
+	})
+}
+
+// VerifyEmail godoc
+// @Summary Verifikasi email akun dengan token
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param request body auth.VerifyEmailRequest true "Token verifikasi email"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Router /auth/verify-email [post]
+func (h *authHandler) VerifyEmail(c *gin.Context) {
+	var req auth.VerifyEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "token verifikasi tidak valid"})
+		return
+	}
+	if err := h.authService.VerifyEmail(req.Token); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Email berhasil diverifikasi. Silakan login."})
+}
+
+// ResendVerification godoc
+// @Summary Kirim ulang email verifikasi
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param request body auth.ResendVerificationRequest true "Email user"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 429 {object} ErrorResponse
+// @Router /auth/resend-verification [post]
+func (h *authHandler) ResendVerification(c *gin.Context) {
+	var req auth.ResendVerificationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "email tidak valid"})
+		return
+	}
+	if err := h.authService.ResendVerificationEmail(c.Request.Context(), req.Email); err != nil {
+		if errors.Is(err, auth.ErrVerificationCooldown) {
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error": err.Error(),
+				"code":  "VERIFICATION_COOLDOWN",
+			})
+			return
+		}
+		log.Printf("[auth] gagal mengirim ulang verifikasi email: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal mengirim ulang email verifikasi"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Jika email terdaftar dan belum diverifikasi, tautan verifikasi baru telah dikirim.",
 	})
 }
 

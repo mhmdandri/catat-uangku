@@ -15,22 +15,35 @@ import (
 )
 
 type stubAuthService struct {
+	loginErr    error
 	forgotEmail string
 	forgotErr   error
 	resetReq    auth.ResetPasswordRequest
 	resetErr    error
+	verifyToken string
+	verifyErr   error
+	resendEmail string
+	resendErr   error
 }
 
 func (s *stubAuthService) Login(auth.LoginRequest) (string, string, users.User, error) {
-	return "", "", users.User{}, nil
+	return "", "", users.User{}, s.loginErr
 }
 func (s *stubAuthService) Refresh(string) (string, string, time.Time, users.User, error) {
 	return "", "", time.Time{}, users.User{}, nil
 }
 func (s *stubAuthService) Me(uuid.UUID) (auth.MeResponse, error) { return auth.MeResponse{}, nil }
 func (s *stubAuthService) Logout(string) error                   { return nil }
-func (s *stubAuthService) Register(users.UserRequest) (users.User, error) {
+func (s *stubAuthService) Register(context.Context, users.UserRequest) (users.User, error) {
 	return users.User{}, nil
+}
+func (s *stubAuthService) VerifyEmail(token string) error {
+	s.verifyToken = token
+	return s.verifyErr
+}
+func (s *stubAuthService) ResendVerificationEmail(_ context.Context, email string) error {
+	s.resendEmail = email
+	return s.resendErr
 }
 func (s *stubAuthService) ForgotPassword(_ context.Context, email string) error {
 	s.forgotEmail = email
@@ -83,5 +96,64 @@ func TestForgotAndResetPasswordHandlers(t *testing.T) {
 	r.ServeHTTP(recInvalid, reqInvalid)
 	if recInvalid.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid reset token, got %d", recInvalid.Code)
+	}
+}
+
+func TestEmailVerificationAndUnverifiedLoginHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &stubAuthService{}
+	h := NewAuthHandler(svc)
+
+	r := gin.New()
+	r.POST("/auth/login", h.Login)
+	r.POST("/auth/verify-email", h.VerifyEmail)
+	r.POST("/auth/resend-verification", h.ResendVerification)
+
+	// Unverified login returns 403 with EMAIL_NOT_VERIFIED
+	svc.loginErr = auth.ErrEmailNotVerified
+	reqLogin := httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewBufferString(`{"email":"budi@example.com","password":"secret123"}`))
+	reqLogin.Header.Set("Content-Type", "application/json")
+	recLogin := httptest.NewRecorder()
+	r.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unverified login, got %d body=%s", recLogin.Code, recLogin.Body.String())
+	}
+
+	// VerifyEmail success
+	reqVerify := httptest.NewRequest(http.MethodPost, "/auth/verify-email", bytes.NewBufferString(`{"token":"verify-tok"}`))
+	reqVerify.Header.Set("Content-Type", "application/json")
+	recVerify := httptest.NewRecorder()
+	r.ServeHTTP(recVerify, reqVerify)
+	if recVerify.Code != http.StatusOK || svc.verifyToken != "verify-tok" {
+		t.Fatalf("unexpected verify response code=%d token=%q", recVerify.Code, svc.verifyToken)
+	}
+
+	// VerifyEmail invalid
+	svc.verifyErr = auth.ErrInvalidVerificationToken
+	reqVerifyBad := httptest.NewRequest(http.MethodPost, "/auth/verify-email", bytes.NewBufferString(`{"token":"expired"}`))
+	reqVerifyBad.Header.Set("Content-Type", "application/json")
+	recVerifyBad := httptest.NewRecorder()
+	r.ServeHTTP(recVerifyBad, reqVerifyBad)
+	if recVerifyBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid verify token, got %d", recVerifyBad.Code)
+	}
+
+	// ResendVerification success
+	reqResend := httptest.NewRequest(http.MethodPost, "/auth/resend-verification", bytes.NewBufferString(`{"email":"budi@example.com"}`))
+	reqResend.Header.Set("Content-Type", "application/json")
+	recResend := httptest.NewRecorder()
+	r.ServeHTTP(recResend, reqResend)
+	if recResend.Code != http.StatusOK || svc.resendEmail != "budi@example.com" {
+		t.Fatalf("unexpected resend response code=%d email=%q", recResend.Code, svc.resendEmail)
+	}
+
+	// ResendVerification cooldown returns 429
+	svc.resendErr = auth.ErrVerificationCooldown
+	reqCooldown := httptest.NewRequest(http.MethodPost, "/auth/resend-verification", bytes.NewBufferString(`{"email":"budi@example.com"}`))
+	reqCooldown.Header.Set("Content-Type", "application/json")
+	recCooldown := httptest.NewRecorder()
+	r.ServeHTTP(recCooldown, reqCooldown)
+	if recCooldown.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for resend cooldown, got %d", recCooldown.Code)
 	}
 }

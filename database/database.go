@@ -59,6 +59,7 @@ func ConnectDB() {
 		&attachments.Attachment{},
 		&auth.RefreshToken{},
 		&auth.PasswordResetToken{},
+		&auth.EmailVerificationToken{},
 		&userprofile.UserProfile{},
 	)
 	if err != nil {

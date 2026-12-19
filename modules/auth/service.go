@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -22,7 +23,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const defaultGoogleUserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
+const (
+	defaultGoogleUserInfoURL     = "https://www.googleapis.com/oauth2/v2/userinfo"
+	emailVerificationTokenTTL    = 24 * time.Hour
+	emailVerificationResendDelay = 60 * time.Second
+)
 
 var (
 	ErrGoogleOAuthNotConfigured    = errors.New("konfigurasi Google OAuth belum lengkap")
@@ -35,7 +40,9 @@ type Service interface {
 	Refresh(raw string) (string, string, time.Time, users.User, error)
 	Me(userID uuid.UUID) (MeResponse, error)
 	Logout(raw string) error
-	Register(registerRequest users.UserRequest) (users.User, error)
+	Register(ctx context.Context, registerRequest users.UserRequest) (users.User, error)
+	VerifyEmail(token string) error
+	ResendVerificationEmail(ctx context.Context, email string) error
 	ForgotPassword(ctx context.Context, email string) error
 	ResetPassword(req ResetPasswordRequest) error
 	GoogleLoginURL(state string) (string, error)
@@ -45,14 +52,16 @@ type Service interface {
 }
 
 type service struct {
-	userRepository    users.Repository
-	refreshRepository RefreshRepository
-	resetRepository   PasswordResetRepository
-	resetMailer       PasswordResetMailer
-	profileService    userprofile.Service
-	googleConfig      *oauth2.Config
-	googleUserInfoURL string
-	db                *gorm.DB
+	userRepository         users.Repository
+	refreshRepository      RefreshRepository
+	resetRepository        PasswordResetRepository
+	resetMailer            PasswordResetMailer
+	verificationRepository EmailVerificationRepository
+	verificationMailer     EmailVerificationMailer
+	profileService         userprofile.Service
+	googleConfig           *oauth2.Config
+	googleUserInfoURL      string
+	db                     *gorm.DB
 }
 type googleUserInfo struct {
 	ID            string `json:"id"`
@@ -76,24 +85,35 @@ func NewService(userRepository users.Repository, refreshRepository RefreshReposi
 		}
 	}
 	var resetRepo PasswordResetRepository
+	var verificationRepo EmailVerificationRepository
 	if db != nil {
 		resetRepo = NewPasswordResetRepository(db)
+		verificationRepo = NewEmailVerificationRepository(db)
 	}
+	mailer := NewMailAPIMailer()
 	return &service{
-		userRepository:    userRepository,
-		refreshRepository: refreshRepository,
-		resetRepository:   resetRepo,
-		resetMailer:       NewMailAPIMailer(),
-		profileService:    profileService,
-		db:                db,
-		googleConfig:      oauthCfg,
-		googleUserInfoURL: defaultGoogleUserInfoURL,
+		userRepository:         userRepository,
+		refreshRepository:      refreshRepository,
+		resetRepository:        resetRepo,
+		resetMailer:            mailer,
+		verificationRepository: verificationRepo,
+		verificationMailer:     mailer,
+		profileService:         profileService,
+		db:                     db,
+		googleConfig:           oauthCfg,
+		googleUserInfoURL:      defaultGoogleUserInfoURL,
 	}
 }
 
 func (s *service) WithPasswordReset(repo PasswordResetRepository, mailer PasswordResetMailer) *service {
 	s.resetRepository = repo
 	s.resetMailer = mailer
+	return s
+}
+
+func (s *service) WithEmailVerification(repo EmailVerificationRepository, mailer EmailVerificationMailer) *service {
+	s.verificationRepository = repo
+	s.verificationMailer = mailer
 	return s
 }
 
@@ -186,6 +206,14 @@ func (s *service) GoogleCallback(ctx context.Context, code string, remember bool
 		return GoogleCallbackResult{}, err
 	}
 
+	if user.EmailVerifiedAt == nil {
+		now := time.Now()
+		user.EmailVerifiedAt = &now
+		if updated, upErr := s.userRepository.Update(user); upErr == nil {
+			user = updated
+		}
+	}
+
 	if s.profileService != nil {
 		if _, err := s.profileService.EnsureDefaultProfile(user.ID, user.Name, user.Email); err != nil {
 			return GoogleCallbackResult{}, errors.New("gagal membuat profil user")
@@ -259,10 +287,12 @@ func (s *service) CompleteGoogleSetup(setupToken string, req GoogleCompleteReque
 		return "", "", false, users.User{}, errors.New("gagal membuat password")
 	}
 
+	now := time.Now()
 	newUser, err := s.userRepository.Create(users.User{
-		Name:     name,
-		Email:    data.Email,
-		Password: string(hashed),
+		Name:            name,
+		Email:           data.Email,
+		Password:        string(hashed),
+		EmailVerifiedAt: &now,
 	})
 	if err != nil {
 		if check, lookupErr := s.userRepository.FindByEmail(data.Email); lookupErr == nil && check.ID != uuid.Nil {
@@ -365,12 +395,16 @@ func generateRefresh() (string, string, error) {
 }
 
 func (s *service) Login(loginRequest LoginRequest) (string, string, users.User, error) {
-	user, err := s.userRepository.FindByEmail(loginRequest.Email)
+	email := strings.TrimSpace(strings.ToLower(loginRequest.Email))
+	user, err := s.userRepository.FindByEmail(email)
 	if err != nil {
 		return "", "", users.User{}, errors.New("email atau password salah")
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(loginRequest.Password)) != nil {
 		return "", "", users.User{}, errors.New("email atau password salah")
+	}
+	if user.EmailVerifiedAt == nil {
+		return "", "", users.User{}, ErrEmailNotVerified
 	}
 	access, rawRefresh, err := s.issueAuthTokens(user.ID, loginRequest.RememberMe)
 	if err != nil {
@@ -449,30 +483,107 @@ func (s *service) Logout(raw string) error {
 	return s.refreshRepository.Revoke(rt.ID)
 }
 
-func (s *service) Register(registerRequest users.UserRequest) (users.User, error) {
+func (s *service) Register(ctx context.Context, registerRequest users.UserRequest) (users.User, error) {
+	email := strings.TrimSpace(strings.ToLower(registerRequest.Email))
+	name := strings.TrimSpace(registerRequest.Name)
+
 	hashed, err := bcrypt.GenerateFromPassword([]byte(registerRequest.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return users.User{}, err
 	}
-	checkUser, _ := s.userRepository.FindByEmail(registerRequest.Email)
+	checkUser, _ := s.userRepository.FindByEmail(email)
 	if checkUser.ID != uuid.Nil {
 		return users.User{}, errors.New("email sudah terdaftar")
 	}
 	user := users.User{
-		Name:     registerRequest.Name,
-		Email:    registerRequest.Email,
+		Name:     name,
+		Email:    email,
 		Password: string(hashed),
 	}
 	newUser, err := s.userRepository.Create(user)
 	if err != nil {
 		return users.User{}, err
 	}
-	if profile, err := s.profileService.EnsureDefaultProfile(newUser.ID, newUser.Name, newUser.Email); err == nil {
-		newUser.Profile = profile
-	} else {
-		return users.User{}, errors.New("gagal membuat profil user")
+	if s.profileService != nil {
+		if profile, err := s.profileService.EnsureDefaultProfile(newUser.ID, newUser.Name, newUser.Email); err == nil {
+			newUser.Profile = profile
+		} else {
+			return users.User{}, errors.New("gagal membuat profil user")
+		}
 	}
-	return newUser, err
+
+	if err := s.sendVerificationEmailForUser(ctx, newUser); err != nil {
+		log.Printf("[auth] gagal mengirim email verifikasi setelah registrasi user=%s: %v", newUser.ID, err)
+	}
+
+	return newUser, nil
+}
+
+func (s *service) sendVerificationEmailForUser(ctx context.Context, user users.User) error {
+	if s.verificationRepository == nil {
+		return nil
+	}
+	rawToken, tokenHash, err := generateRefresh()
+	if err != nil {
+		return errors.New("gagal membuat token verifikasi email")
+	}
+	if err := s.verificationRepository.InvalidateUnusedByUserID(user.ID); err != nil {
+		return err
+	}
+	created, err := s.verificationRepository.Create(EmailVerificationToken{
+		UserID:    user.ID,
+		TokenHash: tokenHash,
+		ExpiresAt: time.Now().Add(emailVerificationTokenTTL),
+	})
+	if err != nil {
+		return err
+	}
+	if s.verificationMailer != nil {
+		if sendErr := s.verificationMailer.SendEmailVerification(ctx, user.Email, user.Name, buildVerifyEmailURL(rawToken)); sendErr != nil {
+			// Email tidak terkirim: hapus token agar cooldown resend tidak aktif
+			// dan user bisa langsung mencoba kirim ulang.
+			if delErr := s.verificationRepository.DeleteByID(created.ID); delErr != nil {
+				log.Printf("[auth] gagal menghapus token verifikasi setelah pengiriman gagal: %v", delErr)
+			}
+			return sendErr
+		}
+	}
+	return nil
+}
+
+func (s *service) VerifyEmail(rawToken string) error {
+	token := strings.TrimSpace(rawToken)
+	if token == "" || s.verificationRepository == nil {
+		return ErrInvalidVerificationToken
+	}
+	return s.verificationRepository.ConsumeAndVerifyEmail(hashRaw(token))
+}
+
+func (s *service) ResendVerificationEmail(ctx context.Context, rawEmail string) error {
+	email := strings.TrimSpace(strings.ToLower(rawEmail))
+	if email == "" {
+		return errors.New("email wajib diisi")
+	}
+	user, err := s.userRepository.FindByEmail(email)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if user.EmailVerifiedAt != nil {
+		return nil
+	}
+	if s.verificationRepository != nil {
+		latest, err := s.verificationRepository.LatestByUserID(user.ID)
+		if err == nil && time.Since(latest.CreatedAt) < emailVerificationResendDelay {
+			return ErrVerificationCooldown
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	return s.sendVerificationEmailForUser(ctx, user)
 }
 
 func (s *service) ForgotPassword(ctx context.Context, rawEmail string) error {

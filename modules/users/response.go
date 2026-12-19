@@ -9,13 +9,14 @@ import (
 )
 
 type UserResponse struct {
-	ID           uuid.UUID                          `json:"id"`
-	Name         string                             `json:"name"`
-	Email        string                             `json:"email"`
-	CreatedAt    string                             `json:"created_at"`
-	Accounts     []accounts.AccountResponse         `json:"accounts,omitempty"`
-	GroupMembers []groupmembers.GroupMemberResponse `json:"group_members,omitempty"`
-	Profile      *userprofile.UserProfileResponse   `json:"profile,omitempty"`
+	ID            uuid.UUID                          `json:"id"`
+	Name          string                             `json:"name"`
+	Email         string                             `json:"email"`
+	EmailVerified bool                               `json:"email_verified"`
+	CreatedAt     string                             `json:"created_at"`
+	Accounts      []accounts.AccountResponse         `json:"accounts,omitempty"`
+	GroupMembers  []groupmembers.GroupMemberResponse `json:"group_members,omitempty"`
+	Profile       *userprofile.UserProfileResponse   `json:"profile,omitempty"`
 }
 
 func FormatUserResponse(user User) UserResponse {
@@ -25,13 +26,14 @@ func FormatUserResponse(user User) UserResponse {
 		profile = &formatted
 	}
 	return UserResponse{
-		ID:           user.ID,
-		Name:         user.Name,
-		Email:        user.Email,
-		CreatedAt:    user.CreatedAt.Format("2006-01-02 15:04:05"),
-		Accounts:     accounts.FormatAccountResponses(user.Accounts),
-		GroupMembers: groupmembers.FormatGroupMemberResponses(user.GroupMembers),
-		Profile:      profile,
+		ID:            user.ID,
+		Name:          user.Name,
+		Email:         user.Email,
+		EmailVerified: user.EmailVerifiedAt != nil,
+		CreatedAt:     user.CreatedAt.Format("2006-01-02 15:04:05"),
+		Accounts:      accounts.FormatAccountResponses(user.Accounts),
+		GroupMembers:  groupmembers.FormatGroupMemberResponses(user.GroupMembers),
+		Profile:       profile,
 	}
 }
 

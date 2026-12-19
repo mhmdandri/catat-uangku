@@ -44,10 +44,12 @@ func (s *stubGoogleAuthService) Me(uuid.UUID) (auth.MeResponse, error) {
 	return auth.MeResponse{}, nil
 }
 func (s *stubGoogleAuthService) Logout(string) error { return nil }
-func (s *stubGoogleAuthService) Register(users.UserRequest) (users.User, error) {
+func (s *stubGoogleAuthService) Register(context.Context, users.UserRequest) (users.User, error) {
 	return users.User{}, nil
 }
-func (s *stubGoogleAuthService) ForgotPassword(context.Context, string) error { return nil }
+func (s *stubGoogleAuthService) VerifyEmail(string) error                           { return nil }
+func (s *stubGoogleAuthService) ResendVerificationEmail(context.Context, string) error { return nil }
+func (s *stubGoogleAuthService) ForgotPassword(context.Context, string) error       { return nil }
 func (s *stubGoogleAuthService) ResetPassword(auth.ResetPasswordRequest) error {
 	return nil
 }
