@@ -36,6 +36,9 @@ func (s *stubInvitationService) GetPendingForUser(uuid.UUID) ([]invitations.Pend
 func (s *stubInvitationService) GetPendingByGroup(uuid.UUID, uuid.UUID) ([]invitations.Invitation, error) {
 	return nil, nil
 }
+func (s *stubInvitationService) PreviewByToken(uuid.UUID, string, *uuid.UUID) (invitations.InvitationPreviewResponse, error) {
+	return invitations.InvitationPreviewResponse{}, nil
+}
 
 func TestInvitationRaceConflictsReturn409(t *testing.T) {
 	gin.SetMode(gin.TestMode)

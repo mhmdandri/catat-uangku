@@ -165,3 +165,64 @@ func TestAcceptAndDeclineInvitationTriggerNotifierHooks(t *testing.T) {
 		t.Fatalf("unexpected decline notifier call: %+v", spyNotif)
 	}
 }
+
+func TestPreviewByTokenSecurityAndStatusNormalization(t *testing.T) {
+	repo := newRaceTestRepo()
+	repo.yieldOnMut = false
+	groupID := uuid.New()
+	inviterID := uuid.New()
+	targetUserID := uuid.New()
+	otherUserID := uuid.New()
+
+	repo.emails[targetUserID] = "budi@example.com"
+	repo.emails[otherUserID] = "oranglain@example.com"
+
+	activeInv := Invitation{
+		ID:            uuid.New(),
+		GroupID:       groupID,
+		InviterUserID: inviterID,
+		InviteeEmail:  "budi@example.com",
+		Token:         "tok-preview-ok",
+		Role:          "admin",
+		Status:        "pending",
+		ExpiredAt:     time.Now().Add(24 * time.Hour),
+	}
+	expiredInv := Invitation{
+		ID:            uuid.New(),
+		GroupID:       groupID,
+		InviterUserID: inviterID,
+		InviteeEmail:  "budi@example.com",
+		Token:         "tok-preview-expired",
+		Role:          "member",
+		Status:        "pending",
+		ExpiredAt:     time.Now().Add(-1 * time.Hour),
+	}
+	repo.invitations[activeInv.ID] = activeInv
+	repo.invitations[expiredInv.ID] = expiredInv
+
+	svc := NewService(repo, nil)
+
+	// 1. Authorized user gets group name & details
+	preview, err := svc.PreviewByToken(targetUserID, "tok-preview-ok", &groupID)
+	if err != nil {
+		t.Fatalf("PreviewByToken failed: %v", err)
+	}
+	if preview.GroupName != "Grup Test" || preview.Status != "pending" || preview.Role != "admin" {
+		t.Fatalf("unexpected preview: %+v", preview)
+	}
+
+	// 2. Wrong user gets ErrForbidden with empty payload (no group info leak)
+	leaked, err := svc.PreviewByToken(otherUserID, "tok-preview-ok", nil)
+	if err == nil || leaked.GroupName != "" {
+		t.Fatalf("expected ErrForbidden and empty group name, got err=%v leaked=%+v", err, leaked)
+	}
+
+	// 3. Expired pending invitation reports status "expired"
+	expPreview, err := svc.PreviewByToken(targetUserID, "tok-preview-expired", nil)
+	if err != nil {
+		t.Fatalf("PreviewByToken expired failed: %v", err)
+	}
+	if expPreview.Status != "expired" {
+		t.Fatalf("expected status expired, got %q", expPreview.Status)
+	}
+}

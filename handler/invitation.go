@@ -225,3 +225,30 @@ func (h *invitationHandler) GetPendingInvitationsByGroupHandler(c *gin.Context) 
 	}
 	c.JSON(http.StatusOK, gin.H{"data": list})
 }
+
+func (h *invitationHandler) PreviewInvitationHandler(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	token := c.Query("token")
+	if token == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Token undangan wajib diisi"})
+		return
+	}
+	var expectedGroupID *uuid.UUID
+	if rawGroupID := c.Query("group_id"); rawGroupID != "" {
+		parsed, err := uuid.Parse(rawGroupID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
+			return
+		}
+		expectedGroupID = &parsed
+	}
+	preview, err := h.invitationService.PreviewByToken(userID, token, expectedGroupID)
+	if err != nil {
+		writeInvitationActionError(c, err, "undangan ini ditujukan untuk akun email lain")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": preview})
+}

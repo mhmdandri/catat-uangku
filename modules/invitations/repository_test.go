@@ -290,3 +290,68 @@ func TestRepositoryConditionalUpdatesAndRace(t *testing.T) {
 		}
 	}
 }
+
+func TestFindPreviewByTokenScansGroupCreatedAt(t *testing.T) {
+	invID := uuid.New()
+	groupID := uuid.New()
+	inviterID := uuid.New()
+	groupCreatedAt := time.Date(2026, 12, 18, 10, 30, 0, 0, time.UTC)
+	expiredAt := time.Date(2026, 12, 22, 10, 30, 0, 0, time.UTC)
+	invCreatedAt := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+
+	db := &previewMockDB{
+		cols: []string{
+			"id", "group_id", "group_name", "group_type", "group_created_at",
+			"member_count", "inviter_user_id", "inviter_name", "invitee_email",
+			"role", "status", "expired_at", "created_at",
+		},
+		row: []driver.Value{
+			invID.String(), groupID.String(), "Keluarga", "family", groupCreatedAt,
+			int64(3), inviterID.String(), "Andri", "budi@example.com",
+			"member", "pending", expiredAt, invCreatedAt,
+		},
+	}
+	sqlDB := sql.OpenDB(&previewMockConnector{db: db})
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	gdb, err := gorm.Open(postgres.New(postgres.Config{
+		Conn:                 sqlDB,
+		PreferSimpleProtocol: true,
+	}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("gorm.Open failed: %v", err)
+	}
+
+	repo := NewRepository(gdb)
+	got, err := repo.FindPreviewByToken("tok-123")
+	if err != nil {
+		t.Fatalf("FindPreviewByToken failed: %v (sql=%s)", err, db.lastQuery)
+	}
+	if !got.GroupCreatedAt.Equal(groupCreatedAt) {
+		t.Fatalf("expected GroupCreatedAt=%v, got=%v (sql=%s)", groupCreatedAt, got.GroupCreatedAt, db.lastQuery)
+	}
+	if got.MemberCount != 3 || got.GroupName != "Keluarga" || got.InviterName != "Andri" {
+		t.Fatalf("unexpected row scanned: %+v", got)
+	}
+}
+
+type previewMockDB struct {
+	cols      []string
+	row       []driver.Value
+	lastQuery string
+}
+type previewMockConnector struct{ db *previewMockDB }
+
+func (c *previewMockConnector) Connect(context.Context) (driver.Conn, error) {
+	return &previewMockConn{db: c.db}, nil
+}
+func (c *previewMockConnector) Driver() driver.Driver { return nil }
+
+type previewMockConn struct{ db *previewMockDB }
+
+func (c *previewMockConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unsupported") }
+func (c *previewMockConn) Close() error                        { return nil }
+func (c *previewMockConn) Begin() (driver.Tx, error)           { return nil, errors.New("unsupported") }
+func (c *previewMockConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.db.lastQuery = query
+	return &sliceRows{cols: c.db.cols, data: [][]driver.Value{c.db.row}}, nil
+}

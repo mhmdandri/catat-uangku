@@ -35,6 +35,7 @@ type Service interface {
 	RevokeInvitation(userID, invitationID uuid.UUID) error
 	GetPendingForUser(userID uuid.UUID) ([]PendingInvitationResponse, error)
 	GetPendingByGroup(userID, groupID uuid.UUID) ([]Invitation, error)
+	PreviewByToken(userID uuid.UUID, rawToken string, expectedGroupID *uuid.UUID) (InvitationPreviewResponse, error)
 }
 
 type service struct {
@@ -272,6 +273,36 @@ func (s *service) GetPendingByGroup(userID, groupID uuid.UUID) ([]Invitation, er
 		return []Invitation{}, nil
 	}
 	return list, nil
+}
+
+func (s *service) PreviewByToken(userID uuid.UUID, rawToken string, expectedGroupID *uuid.UUID) (InvitationPreviewResponse, error) {
+	token := strings.TrimSpace(rawToken)
+	if token == "" {
+		return InvitationPreviewResponse{}, errors.New("token undangan wajib diisi")
+	}
+
+	preview, err := s.repository.FindPreviewByToken(token)
+	if err != nil {
+		return InvitationPreviewResponse{}, err
+	}
+
+	email, err := s.repository.GetUserEmailByID(userID)
+	if err != nil {
+		return InvitationPreviewResponse{}, err
+	}
+	if strings.TrimSpace(email) == "" || !strings.EqualFold(strings.TrimSpace(email), preview.InviteeEmail) {
+		return InvitationPreviewResponse{}, common.ErrForbidden
+	}
+
+	if expectedGroupID != nil && *expectedGroupID != uuid.Nil && preview.GroupID != *expectedGroupID {
+		return InvitationPreviewResponse{}, errors.New("invitation invalid")
+	}
+
+	if preview.Status == "pending" && !preview.ExpiredAt.After(time.Now()) {
+		preview.Status = "expired"
+	}
+
+	return preview, nil
 }
 
 func validatePendingInvitation(inv Invitation, expectedGroupID *uuid.UUID, userEmail string, now time.Time) error {

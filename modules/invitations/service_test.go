@@ -94,6 +94,31 @@ func (r *raceTestRepo) FindByToken(token string) (Invitation, error) {
 	return Invitation{}, gorm.ErrRecordNotFound
 }
 
+func (r *raceTestRepo) FindPreviewByToken(token string) (InvitationPreviewResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, inv := range r.invitations {
+		if inv.Token == token {
+			return InvitationPreviewResponse{
+				ID:             inv.ID,
+				GroupID:        inv.GroupID,
+				GroupName:      "Grup Test",
+				GroupType:      "family",
+				GroupCreatedAt: time.Now().Add(-72 * time.Hour),
+				MemberCount:    2,
+				InviterUserID:  inv.InviterUserID,
+				InviterName:    "Pengundang",
+				InviteeEmail:   inv.InviteeEmail,
+				Role:           inv.Role,
+				Status:         inv.Status,
+				ExpiredAt:      inv.ExpiredAt,
+				CreatedAt:      inv.CreatedAt,
+			}, nil
+		}
+	}
+	return InvitationPreviewResponse{}, gorm.ErrRecordNotFound
+}
+
 func (r *raceTestRepo) FindActivePendingByGroupAndEmail(groupID uuid.UUID, email string) (Invitation, error) {
 	return Invitation{}, gorm.ErrRecordNotFound
 }

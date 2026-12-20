@@ -107,6 +107,7 @@ func InitRoutes(r *gin.Engine) {
 
 		v1.POST("/invitations", invitationHandler.SendInvitationGroupHandler)
 		v1.GET("/invitations/pending", invitationHandler.GetPendingInvitationsForUserHandler)
+		v1.GET("/invitations/preview", invitationHandler.PreviewInvitationHandler)
 		v1.GET("/invitations/group/:id", invitationHandler.GetPendingInvitationsByGroupHandler)
 		v1.POST("/invitations/accept", invitationHandler.AcceptInvitationGroupHandler)
 		v1.POST("/invitations/decline", invitationHandler.DeclineInvitationGroupHandler)

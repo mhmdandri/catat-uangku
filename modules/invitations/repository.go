@@ -24,6 +24,7 @@ type Repository interface {
 	AcceptInvitationGroup(invitation Invitation, member groupmembers.GroupMember) (Invitation, error)
 	FindByID(id uuid.UUID) (Invitation, error)
 	FindByToken(token string) (Invitation, error)
+	FindPreviewByToken(token string) (InvitationPreviewResponse, error)
 	FindActivePendingByGroupAndEmail(groupID uuid.UUID, email string) (Invitation, error)
 	FindPendingByEmail(email string) ([]PendingInvitationResponse, error)
 	FindPendingByGroupID(groupID uuid.UUID) ([]Invitation, error)
@@ -98,6 +99,23 @@ func (r *repository) FindByToken(token string) (Invitation, error) {
 	return invitation, err
 }
 
+func (r *repository) FindPreviewByToken(token string) (InvitationPreviewResponse, error) {
+	var row InvitationPreviewResponse
+	err := r.db.Table("invitations i").
+		Select(`i.id, i.group_id, g.name AS group_name, g.type AS group_type,
+			CASE
+				WHEN g.created_at IS NOT NULL AND g.created_at > TIMESTAMP '1970-01-02' THEN g.created_at
+				ELSE i.created_at
+			END AS group_created_at,
+			(SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = i.group_id AND gm.is_active = true) AS member_count,
+			i.inviter_user_id, u.name AS inviter_name, i.invitee_email, i.role, i.status, i.expired_at, i.created_at`).
+		Joins("JOIN groups g ON g.id = i.group_id").
+		Joins("JOIN users u ON u.id = i.inviter_user_id").
+		Where("i.token = ?", token).
+		Take(&row).Error
+	return row, err
+}
+
 func (r *repository) FindActivePendingByGroupAndEmail(groupID uuid.UUID, email string) (Invitation, error) {
 	var invitation Invitation
 	err := r.db.
@@ -109,7 +127,12 @@ func (r *repository) FindActivePendingByGroupAndEmail(groupID uuid.UUID, email s
 func (r *repository) FindPendingByEmail(email string) ([]PendingInvitationResponse, error) {
 	var rows []PendingInvitationResponse
 	err := r.db.Table("invitations i").
-		Select("i.id, i.group_id, g.name AS group_name, g.type AS group_type, i.inviter_user_id, u.name AS inviter_name, i.invitee_email, i.token, i.role, i.status, i.expired_at, i.created_at").
+		Select(`i.id, i.group_id, g.name AS group_name, g.type AS group_type,
+			CASE
+				WHEN g.created_at IS NOT NULL AND g.created_at > TIMESTAMP '1970-01-02' THEN g.created_at
+				ELSE i.created_at
+			END AS group_created_at,
+			i.inviter_user_id, u.name AS inviter_name, i.invitee_email, i.token, i.role, i.status, i.expired_at, i.created_at`).
 		Joins("JOIN groups g ON g.id = i.group_id").
 		Joins("JOIN users u ON u.id = i.inviter_user_id").
 		Where("LOWER(i.invitee_email) = LOWER(?) AND i.status = ? AND i.expired_at > ?", email, "pending", time.Now()).
