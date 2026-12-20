@@ -21,9 +21,17 @@ type Service interface {
 	CountGroupTransactions(groupIDs []uuid.UUID) (int64, error)
 }
 
+type Notifier interface {
+	LookupGroupName(groupID uuid.UUID) string
+	LookupActiveGroupMemberIDs(groupID uuid.UUID) []uuid.UUID
+	NotifyGroupMemberRemoved(groupID, actorID, targetUserID uuid.UUID, groupName string)
+	NotifyGroupDeleted(groupID, actorID uuid.UUID, groupName string, affectedUserIDs []uuid.UUID)
+}
+
 type service struct {
 	repository Repository
 	db         *gorm.DB
+	notifier   Notifier
 }
 
 func NewService(repository Repository, db *gorm.DB) *service {
@@ -31,6 +39,11 @@ func NewService(repository Repository, db *gorm.DB) *service {
 		repository: repository,
 		db:         db,
 	}
+}
+
+func (s *service) WithNotifier(n Notifier) *service {
+	s.notifier = n
+	return s
 }
 
 func (s *service) Create(userID uuid.UUID, groupRequest GroupRequest) (Group, error) {
@@ -98,10 +111,38 @@ func (s *service) Update(userID, ID uuid.UUID, req GroupUpdateRequest) (Group, e
 }
 
 func (s *service) Delete(userID, ID uuid.UUID) error {
-	if err := common.EnsureGroupOwner(s.db, ID, userID); err != nil {
+	if s.db != nil {
+		if err := common.EnsureGroupOwner(s.db, ID, userID); err != nil {
+			return err
+		}
+	} else {
+		member, err := s.repository.FindActiveMember(ID, userID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return common.ErrForbidden
+			}
+			return err
+		}
+		if member.Role != "owner" {
+			return common.ErrForbidden
+		}
+	}
+
+	var groupName string
+	var affectedMemberIDs []uuid.UUID
+	if s.notifier != nil {
+		groupName = s.notifier.LookupGroupName(ID)
+		affectedMemberIDs = s.notifier.LookupActiveGroupMemberIDs(ID)
+	}
+
+	if err := s.repository.Delete(ID); err != nil {
 		return err
 	}
-	return s.repository.Delete(ID)
+
+	if s.notifier != nil {
+		s.notifier.NotifyGroupDeleted(ID, userID, groupName, affectedMemberIDs)
+	}
+	return nil
 }
 
 func (s *service) RemoveMember(requesterID, groupID, targetUserID uuid.UUID) error {
@@ -122,7 +163,19 @@ func (s *service) RemoveMember(requesterID, groupID, targetUserID uuid.UUID) err
 		return err
 	}
 
-	return s.repository.DeactivateMember(groupID, targetUserID)
+	var groupName string
+	if requesterID != targetUserID && s.notifier != nil {
+		groupName = s.notifier.LookupGroupName(groupID)
+	}
+
+	if err := s.repository.DeactivateMember(groupID, targetUserID); err != nil {
+		return err
+	}
+
+	if requesterID != targetUserID && s.notifier != nil {
+		s.notifier.NotifyGroupMemberRemoved(groupID, requesterID, targetUserID, groupName)
+	}
+	return nil
 }
 
 func canRemoveMember(requesterRole, targetRole string, isSelf bool) error {

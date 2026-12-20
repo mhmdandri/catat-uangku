@@ -10,6 +10,7 @@ import (
 	groupmembers "catatan-keuangan/modules/group_members"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
+	"catatan-keuangan/modules/notifications"
 	transactionlines "catatan-keuangan/modules/transaction_lines"
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
@@ -61,12 +62,16 @@ func ConnectDB() {
 		&auth.PasswordResetToken{},
 		&auth.EmailVerificationToken{},
 		&userprofile.UserProfile{},
+		&notifications.Notification{},
 	)
 	if err != nil {
 		log.Fatal("Gagal melakukan migrasi database", err)
 	}
 	if err := ensureInvitationUniqueIndex(db); err != nil {
 		log.Fatal("Gagal membuat unique index undangan", err)
+	}
+	if err := ensureNotificationSchema(db); err != nil {
+		log.Fatal("Gagal membuat schema notifikasi", err)
 	}
 	seedCategories(db)
 }
@@ -95,5 +100,40 @@ func ensureInvitationUniqueIndex(db *gorm.DB) error {
 		CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_invitation_group_email
 		ON invitations (group_id, LOWER(invitee_email))
 		WHERE status = 'pending';
+	`).Error
+}
+
+func ensureNotificationSchema(db *gorm.DB) error {
+	if err := db.Exec(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM pg_constraint WHERE conname = 'fk_notifications_user_id'
+			) THEN
+				ALTER TABLE notifications
+				ADD CONSTRAINT fk_notifications_user_id
+				FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+			END IF;
+		END $$;
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_notifications_user_created
+		ON notifications (user_id, created_at DESC, id DESC);
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
+		ON notifications (user_id, created_at DESC)
+		WHERE read_at IS NULL;
+	`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_notifications_user_entity
+		ON notifications (user_id, entity_type, entity_id)
+		WHERE entity_id IS NOT NULL;
 	`).Error
 }

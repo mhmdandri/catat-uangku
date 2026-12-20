@@ -51,17 +51,22 @@ type Service interface {
 	CompleteGoogleSetup(setupToken string, req GoogleCompleteRequest) (string, string, bool, users.User, error)
 }
 
+type PendingInvitationNotifier interface {
+	SyncPendingInvitationNotifications(userID uuid.UUID, email string)
+}
+
 type service struct {
-	userRepository         users.Repository
-	refreshRepository      RefreshRepository
-	resetRepository        PasswordResetRepository
-	resetMailer            PasswordResetMailer
-	verificationRepository EmailVerificationRepository
-	verificationMailer     EmailVerificationMailer
-	profileService         userprofile.Service
-	googleConfig           *oauth2.Config
-	googleUserInfoURL      string
-	db                     *gorm.DB
+	userRepository            users.Repository
+	refreshRepository         RefreshRepository
+	resetRepository           PasswordResetRepository
+	resetMailer               PasswordResetMailer
+	verificationRepository    EmailVerificationRepository
+	verificationMailer        EmailVerificationMailer
+	pendingInvitationNotifier PendingInvitationNotifier
+	profileService            userprofile.Service
+	googleConfig              *oauth2.Config
+	googleUserInfoURL         string
+	db                        *gorm.DB
 }
 type googleUserInfo struct {
 	ID            string `json:"id"`
@@ -114,6 +119,11 @@ func (s *service) WithPasswordReset(repo PasswordResetRepository, mailer Passwor
 func (s *service) WithEmailVerification(repo EmailVerificationRepository, mailer EmailVerificationMailer) *service {
 	s.verificationRepository = repo
 	s.verificationMailer = mailer
+	return s
+}
+
+func (s *service) WithPendingInvitationNotifier(notifier PendingInvitationNotifier) *service {
+	s.pendingInvitationNotifier = notifier
 	return s
 }
 
@@ -321,6 +331,10 @@ func (s *service) CompleteGoogleSetup(setupToken string, req GoogleCompleteReque
 		return "", "", false, users.User{}, err
 	}
 
+	if s.pendingInvitationNotifier != nil {
+		s.pendingInvitationNotifier.SyncPendingInvitationNotifications(newUser.ID, newUser.Email)
+	}
+
 	return access, rawRefresh, data.Remember, newUser, nil
 }
 
@@ -514,6 +528,10 @@ func (s *service) Register(ctx context.Context, registerRequest users.UserReques
 
 	if err := s.sendVerificationEmailForUser(ctx, newUser); err != nil {
 		log.Printf("[auth] gagal mengirim email verifikasi setelah registrasi user=%s: %v", newUser.ID, err)
+	}
+
+	if s.pendingInvitationNotifier != nil {
+		s.pendingInvitationNotifier.SyncPendingInvitationNotifications(newUser.ID, newUser.Email)
 	}
 
 	return newUser, nil

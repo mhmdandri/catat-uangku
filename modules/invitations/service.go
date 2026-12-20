@@ -1,19 +1,35 @@
 package invitations
 
 import (
+	"context"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
 	"catatan-keuangan/modules/common"
 	groupmembers "catatan-keuangan/modules/group_members"
+	"catatan-keuangan/modules/mailer"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
+type Notifier interface {
+	LookupGroupName(groupID uuid.UUID) string
+	LookupUserName(userID uuid.UUID) string
+	NotifyGroupInvitation(invID, groupID, inviterID uuid.UUID, groupName, inviterName, inviteeEmail, role, token string, expiredAt time.Time)
+	NotifyInvitationAccepted(invID, groupID, inviterID, accepterID uuid.UUID, role string)
+	NotifyInvitationDeclined(invID, groupID, inviterID, declinerID uuid.UUID)
+}
+
+type SendInvitationResult struct {
+	Invitation Invitation
+	EmailSent  bool
+}
+
 type Service interface {
-	SendInvitationGroup(userID uuid.UUID, invitationRequest InvitationRequest) (Invitation, error)
+	SendInvitationGroup(ctx context.Context, userID uuid.UUID, invitationRequest InvitationRequest) (SendInvitationResult, error)
 	AcceptInvitationGroup(userID uuid.UUID, acceptRequest AcceptInvitationRequest) (Invitation, error)
 	DeclineInvitationGroup(userID uuid.UUID, token string) (Invitation, error)
 	RevokeInvitation(userID, invitationID uuid.UUID) error
@@ -24,34 +40,52 @@ type Service interface {
 type service struct {
 	repository Repository
 	db         *gorm.DB
+	mailer     mailer.GroupInvitationMailer
+	notifier   Notifier
 }
 
 func NewService(repository Repository, db *gorm.DB) *service {
 	return &service{repository: repository, db: db}
 }
 
-func (s *service) SendInvitationGroup(userID uuid.UUID, invitationRequest InvitationRequest) (Invitation, error) {
-	if err := common.EnsureGroupAdmin(s.db, invitationRequest.GroupID, userID); err != nil {
-		return Invitation{}, err
+func (s *service) WithMailer(m mailer.GroupInvitationMailer) *service {
+	s.mailer = m
+	return s
+}
+
+func (s *service) WithNotifier(n Notifier) *service {
+	s.notifier = n
+	return s
+}
+
+func (s *service) SendInvitationGroup(ctx context.Context, userID uuid.UUID, invitationRequest InvitationRequest) (SendInvitationResult, error) {
+	if s.db != nil {
+		if err := common.EnsureGroupAdmin(s.db, invitationRequest.GroupID, userID); err != nil {
+			return SendInvitationResult{}, err
+		}
+	} else {
+		if err := s.repository.EnsureGroupAdmin(invitationRequest.GroupID, userID); err != nil {
+			return SendInvitationResult{}, err
+		}
 	}
 
 	inviteeEmail := strings.TrimSpace(strings.ToLower(invitationRequest.InviteeEmail))
 	if inviteeEmail == "" {
-		return Invitation{}, errors.New("email undangan wajib diisi")
+		return SendInvitationResult{}, errors.New("email undangan wajib diisi")
 	}
 
 	alreadyMember, err := s.repository.IsEmailAlreadyMember(invitationRequest.GroupID, inviteeEmail)
 	if err != nil {
-		return Invitation{}, err
+		return SendInvitationResult{}, err
 	}
 	if alreadyMember {
-		return Invitation{}, ErrInviteeAlreadyMember
+		return SendInvitationResult{}, ErrInviteeAlreadyMember
 	}
 
 	if _, err := s.repository.FindActivePendingByGroupAndEmail(invitationRequest.GroupID, inviteeEmail); err == nil {
-		return Invitation{}, ErrDuplicatePendingInvitation
+		return SendInvitationResult{}, ErrDuplicatePendingInvitation
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return Invitation{}, err
+		return SendInvitationResult{}, err
 	}
 
 	token := uuid.New().String()
@@ -66,7 +100,58 @@ func (s *service) SendInvitationGroup(userID uuid.UUID, invitationRequest Invita
 		Status:        "pending",
 		ExpiredAt:     expired,
 	}
-	return s.repository.SendInvitationGroup(invitation)
+	created, err := s.repository.SendInvitationGroup(invitation)
+	if err != nil {
+		return SendInvitationResult{}, err
+	}
+
+	groupName := "Grup"
+	inviterName := "Seseorang"
+	if s.notifier != nil {
+		groupName = s.notifier.LookupGroupName(created.GroupID)
+		inviterName = s.notifier.LookupUserName(userID)
+		s.notifier.NotifyGroupInvitation(
+			created.ID,
+			created.GroupID,
+			userID,
+			groupName,
+			inviterName,
+			created.InviteeEmail,
+			created.Role,
+			created.Token,
+			created.ExpiredAt,
+		)
+	}
+
+	emailSent := false
+	if s.mailer != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		mailCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		sendErr := s.mailer.SendGroupInvitation(mailCtx, mailer.GroupInvitationEmailParams{
+			ToEmail:        created.InviteeEmail,
+			GroupName:      groupName,
+			InviterName:    inviterName,
+			Role:           created.Role,
+			InviteURL:      mailer.BuildGroupInvitationURL(created.Token, created.GroupID.String()),
+			Token:          created.Token,
+			ExpiresAt:      created.ExpiredAt,
+			ExpiresInHours: 48,
+		})
+		if sendErr == nil {
+			emailSent = true
+		} else if !errors.Is(sendErr, mailer.ErrMailerNotConfigured) {
+			// Never log raw token or invitee PII.
+			log.Printf("[invitations] gagal mengirim email undangan invitation_id=%s group_id=%s: %v", created.ID, created.GroupID, sendErr)
+		}
+	}
+
+	return SendInvitationResult{
+		Invitation: created,
+		EmailSent:  emailSent,
+	}, nil
 }
 
 func (s *service) AcceptInvitationGroup(userID uuid.UUID, acceptRequest AcceptInvitationRequest) (Invitation, error) {
@@ -103,7 +188,14 @@ func (s *service) AcceptInvitationGroup(userID uuid.UUID, acceptRequest AcceptIn
 		JoinedAt: time.Now(),
 		IsActive: true,
 	}
-	return s.repository.AcceptInvitationGroup(invitation, member)
+	accepted, err := s.repository.AcceptInvitationGroup(invitation, member)
+	if err != nil {
+		return Invitation{}, err
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyInvitationAccepted(accepted.ID, accepted.GroupID, accepted.InviterUserID, userID, accepted.Role)
+	}
+	return accepted, nil
 }
 
 func (s *service) DeclineInvitationGroup(userID uuid.UUID, rawToken string) (Invitation, error) {
@@ -125,7 +217,14 @@ func (s *service) DeclineInvitationGroup(userID uuid.UUID, rawToken string) (Inv
 		return Invitation{}, err
 	}
 
-	return s.repository.UpdateStatusIfPending(invitation.ID, "declined", true)
+	declined, err := s.repository.UpdateStatusIfPending(invitation.ID, "declined", true)
+	if err != nil {
+		return Invitation{}, err
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyInvitationDeclined(declined.ID, declined.GroupID, declined.InviterUserID, userID)
+	}
+	return declined, nil
 }
 
 func (s *service) RevokeInvitation(userID, invitationID uuid.UUID) error {

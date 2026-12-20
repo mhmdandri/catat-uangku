@@ -5,6 +5,7 @@ import (
 	"catatan-keuangan/modules/attachments"
 	"catatan-keuangan/modules/categories"
 	"catatan-keuangan/modules/common"
+	"catatan-keuangan/modules/notifications"
 	transactionlines "catatan-keuangan/modules/transaction_lines"
 	"errors"
 	"fmt"
@@ -42,11 +43,19 @@ type Service interface {
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error)
 }
+type Notifier interface {
+	NotifyGroupTransactionCreated(groupID, txID, actorID uuid.UUID, title, txType string, amount float64, currency string)
+	NotifyGroupTransferCreated(params notifications.GroupTransferNotifyParams)
+	NotifyGroupTransactionUpdated(params notifications.GroupTransactionUpdatedParams)
+	NotifyGroupTransactionDeleted(groupID, txID, actorID uuid.UUID, title, txType string, amount float64, currency string)
+}
+
 type service struct {
 	repository        Repository
 	db                *gorm.DB
 	attachmentService attachments.Service
 	categoryRepo      categories.Repository
+	notifier          Notifier
 }
 
 func NewService(repository Repository, db *gorm.DB, attachmentSvc attachments.Service, categoryRepo categories.Repository) *service {
@@ -56,6 +65,20 @@ func NewService(repository Repository, db *gorm.DB, attachmentSvc attachments.Se
 		attachmentService: attachmentSvc,
 		categoryRepo:      categoryRepo,
 	}
+}
+
+func (s *service) WithNotifier(n Notifier) *service {
+	s.notifier = n
+	return s
+}
+
+func extractTransactionCurrency(trx Transactions) string {
+	for _, line := range trx.TransactionLines {
+		if cur := strings.TrimSpace(line.Accounts.Currency); cur != "" {
+			return cur
+		}
+	}
+	return "IDR"
 }
 
 func (s *service) Create(userID uuid.UUID, transactionRequest TransactionRequest) (Transactions, error) {
@@ -136,7 +159,21 @@ func (s *service) Create(userID uuid.UUID, transactionRequest TransactionRequest
 		newTransaction = createdTransaction
 		return nil
 	})
-	return newTransaction, err
+	if err != nil {
+		return newTransaction, err
+	}
+	if s.notifier != nil && newTransaction.Scope == "group" && newTransaction.GroupID != nil {
+		s.notifier.NotifyGroupTransactionCreated(
+			*newTransaction.GroupID,
+			newTransaction.ID,
+			userID,
+			newTransaction.Title,
+			newTransaction.Type,
+			newTransaction.TotalAmount,
+			extractTransactionCurrency(newTransaction),
+		)
+	}
+	return newTransaction, nil
 }
 
 func (s *service) Delete(userID, ID uuid.UUID) error {
@@ -147,11 +184,29 @@ func (s *service) Delete(userID, ID uuid.UUID) error {
 	if err := s.ensureTransactionAccess(s.db, transaction, userID); err != nil {
 		return err
 	}
-	return s.repository.Delete(ID)
+	if err := s.repository.Delete(ID); err != nil {
+		return err
+	}
+	if s.notifier != nil && transaction.Scope == "group" && transaction.GroupID != nil {
+		s.notifier.NotifyGroupTransactionDeleted(
+			*transaction.GroupID,
+			transaction.ID,
+			userID,
+			transaction.Title,
+			transaction.Type,
+			transaction.TotalAmount,
+			extractTransactionCurrency(transaction),
+		)
+	}
+	return nil
 }
 
 func (s *service) Update(userID, ID uuid.UUID, transactionReq TransactionRequest) (Transactions, error) {
 	var updated Transactions
+	var oldGroupID *uuid.UUID
+	var oldScope string
+	var oldTitle string
+	var oldAmount float64
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		txRepo := NewRepository(tx)
 		existingTransaction, err := txRepo.FindByID(ID)
@@ -160,6 +215,13 @@ func (s *service) Update(userID, ID uuid.UUID, transactionReq TransactionRequest
 		}
 		if err := s.ensureTransactionAccess(tx, existingTransaction, userID); err != nil {
 			return err
+		}
+		oldScope = existingTransaction.Scope
+		oldTitle = existingTransaction.Title
+		oldAmount = existingTransaction.TotalAmount
+		if existingTransaction.GroupID != nil {
+			cp := *existingTransaction.GroupID
+			oldGroupID = &cp
 		}
 		groupID, err := s.resolveGroupID(tx, transactionReq.Scope, transactionReq.GroupID)
 		if err != nil {
@@ -250,6 +312,30 @@ func (s *service) Update(userID, ID uuid.UUID, transactionReq TransactionRequest
 	})
 	if err != nil {
 		return Transactions{}, err
+	}
+	if s.notifier != nil {
+		var currentGroupID uuid.UUID
+		if updated.Scope == "group" && updated.GroupID != nil {
+			currentGroupID = *updated.GroupID
+		}
+		var prevGroupID *uuid.UUID
+		if oldScope == "group" && oldGroupID != nil {
+			prevGroupID = oldGroupID
+		}
+		if currentGroupID != uuid.Nil || prevGroupID != nil {
+			s.notifier.NotifyGroupTransactionUpdated(notifications.GroupTransactionUpdatedParams{
+				ActorUserID:   userID,
+				TransactionID: updated.ID,
+				GroupID:       currentGroupID,
+				OldGroupID:    prevGroupID,
+				Title:         updated.Title,
+				OldTitle:      oldTitle,
+				TxType:        updated.Type,
+				Amount:        updated.TotalAmount,
+				OldAmount:     oldAmount,
+				Currency:      extractTransactionCurrency(updated),
+			})
+		}
 	}
 	return updated, nil
 }
@@ -485,6 +571,8 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 	}
 
 	var result TransferResult
+	var fromGroupID, toGroupID *uuid.UUID
+	var fromAccName, toAccName, transferCurrency string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		fromAcc, err := s.getAccountForUser(tx, req.FromAccountID, userID)
 		if err != nil {
@@ -504,6 +592,21 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 
 		if fromAcc.ID == toAcc.ID {
 			return errors.New("akun asal dan tujuan tidak boleh sama")
+		}
+
+		fromAccName = fromAcc.Name
+		toAccName = toAcc.Name
+		transferCurrency = fromAcc.Currency
+		if strings.TrimSpace(transferCurrency) == "" {
+			transferCurrency = toAcc.Currency
+		}
+		if fromAcc.GroupID != nil {
+			cp := *fromAcc.GroupID
+			fromGroupID = &cp
+		}
+		if toAcc.GroupID != nil {
+			cp := *toAcc.GroupID
+			toGroupID = &cp
 		}
 
 		allowedGroupIDs := make([]uuid.UUID, 0, 2)
@@ -578,7 +681,24 @@ func (s *service) CreateTransfer(userID uuid.UUID, req TransferRequest) (Transfe
 		}
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	if s.notifier != nil && (fromGroupID != nil || toGroupID != nil) {
+		s.notifier.NotifyGroupTransferCreated(notifications.GroupTransferNotifyParams{
+			ActorUserID:     userID,
+			Title:           title,
+			Amount:          req.TotalAmount,
+			Currency:        transferCurrency,
+			FromGroupID:     fromGroupID,
+			FromAccountName: fromAccName,
+			ToGroupID:       toGroupID,
+			ToAccountName:   toAccName,
+			ExpenseTxID:     result.ExpenseTransaction.ID,
+			IncomeTxID:      result.IncomeTransaction.ID,
+		})
+	}
+	return result, nil
 }
 
 func createTransferLeg(tx *gorm.DB, p transferLegParams) (Transactions, error) {

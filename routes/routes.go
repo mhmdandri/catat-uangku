@@ -11,6 +11,8 @@ import (
 	"catatan-keuangan/modules/dashboard"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
+	"catatan-keuangan/modules/mailer"
+	"catatan-keuangan/modules/notifications"
 	"catatan-keuangan/modules/reports"
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
@@ -32,14 +34,21 @@ func InitRoutes(r *gin.Engine) {
 	dashboardRepository := dashboard.NewRepository(database.DB)
 	dashboardService := dashboard.NewService(dashboardRepository, accountRepository)
 	dashboardHandler := handler.NewDashboardHandler(dashboardService)
+	sharedMailer := mailer.NewMailAPIMailer()
+	notificationRepository := notifications.NewRepository(database.DB)
+	notificationService := notifications.NewService(notificationRepository)
+	notificationHandler := handler.NewNotificationHandler(notificationService)
+
 	groupRepository := groups.NewRepository(database.DB)
-	groupService := groups.NewService(groupRepository, database.DB)
+	groupService := groups.NewService(groupRepository, database.DB).WithNotifier(notificationService)
 	groupHandler := handler.NewGroupHandler(groupService)
 	reportRepository := reports.NewRepository(database.DB)
 	reportService := reports.NewService(reportRepository, groupRepository)
 	reportHandler := handler.NewReportHandler(reportService)
 	invitationRepository := invitations.NewRepository(database.DB)
-	invitationService := invitations.NewService(invitationRepository, database.DB)
+	invitationService := invitations.NewService(invitationRepository, database.DB).
+		WithMailer(sharedMailer).
+		WithNotifier(notificationService)
 	invitationHandler := handler.NewInvitationHandler(invitationService)
 	categoryRepository := categories.NewRepository(database.DB)
 	categoryService := categories.NewService(categoryRepository, database.DB)
@@ -47,10 +56,12 @@ func InitRoutes(r *gin.Engine) {
 	transactionRepository := transactions.NewRepository(database.DB)
 	attachmentRepository := attachments.NewRepository(database.DB)
 	attachmentService := attachments.NewService(attachmentRepository, "uploads/attachments", "/uploads/attachments")
-	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService, categoryRepository)
+	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService, categoryRepository).
+		WithNotifier(notificationService)
 	transactionHandler := handler.NewTransactionHandler(transactionService)
 	refreshRepository := auth.NewRefreshRepository(database.DB)
-	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB)
+	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB).
+		WithPendingInvitationNotifier(notificationService)
 	authHandler := handler.NewAuthHandler(authService)
 	v1 := r.Group("/api/v1")
 	{
@@ -113,5 +124,11 @@ func InitRoutes(r *gin.Engine) {
 		v1.DELETE("/transactions/:id", transactionHandler.DeleteTransaction)
 		v1.PUT("/transactions/:id", transactionHandler.UpdateTransaction)
 		v1.GET("/transactions/group/:id", transactionHandler.GetTransactionsByGroupID)
+
+		v1.GET("/notifications", notificationHandler.GetNotificationsHandler)
+		v1.GET("/notifications/unread-count", notificationHandler.GetUnreadCountHandler)
+		v1.PUT("/notifications/read-all", notificationHandler.MarkAllAsReadHandler)
+		v1.PUT("/notifications/:id/read", notificationHandler.MarkAsReadHandler)
+		v1.DELETE("/notifications/:id", notificationHandler.DeleteNotificationHandler)
 	}
 }

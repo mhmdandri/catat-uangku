@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"catatan-keuangan/modules/invitations"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,8 +18,8 @@ type stubInvitationService struct {
 	revokeErr  error
 }
 
-func (s *stubInvitationService) SendInvitationGroup(uuid.UUID, invitations.InvitationRequest) (invitations.Invitation, error) {
-	return invitations.Invitation{}, nil
+func (s *stubInvitationService) SendInvitationGroup(context.Context, uuid.UUID, invitations.InvitationRequest) (invitations.SendInvitationResult, error) {
+	return invitations.SendInvitationResult{}, nil
 }
 func (s *stubInvitationService) AcceptInvitationGroup(uuid.UUID, invitations.AcceptInvitationRequest) (invitations.Invitation, error) {
 	return invitations.Invitation{}, s.acceptErr

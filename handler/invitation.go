@@ -42,7 +42,7 @@ func (h *invitationHandler) SendInvitationGroupHandler(c *gin.Context) {
 		})
 		return
 	}
-	newInvitation, err := h.invitationService.SendInvitationGroup(userID, invitationRequest)
+	result, err := h.invitationService.SendInvitationGroup(c.Request.Context(), userID, invitationRequest)
 	if err != nil {
 		if errors.Is(err, common.ErrForbidden) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "hanya owner atau admin yang dapat mengundang anggota"})
@@ -58,7 +58,8 @@ func (h *invitationHandler) SendInvitationGroupHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{
-		"data": newInvitation,
+		"data":       result.Invitation,
+		"email_sent": result.EmailSent,
 	})
 }
 
