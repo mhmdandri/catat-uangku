@@ -115,6 +115,7 @@ func InitRoutes(r *gin.Engine) {
 
 		v1.POST("/categories", categoryHandler.CreateCategoryHandler)
 		v1.GET("/categories", categoryHandler.GetAllCategoriesHandler)
+		v1.DELETE("/categories/:id", categoryHandler.DeleteCategoryHandler)
 
 		v1.POST("/transactions", transactionHandler.CreateTransaction)
 		v1.POST("/transactions/transfer", transactionHandler.CreateTransfer)

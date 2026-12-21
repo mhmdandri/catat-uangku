@@ -9,6 +9,7 @@ type Repository interface {
 	Create(category Category) (Category, error)
 	GetAllCategories() ([]Category, error)
 	FindByID(tx *gorm.DB, id uuid.UUID) (Category, error)
+	Delete(tx *gorm.DB, category Category) error
 }
 
 type repository struct {
@@ -38,4 +39,12 @@ func (r *repository) FindByID(tx *gorm.DB, id uuid.UUID) (Category, error) {
 	var category Category
 	err := db.First(&category, "id = ?", id).Error
 	return category, err
+}
+
+func (r *repository) Delete(tx *gorm.DB, category Category) error {
+	db := tx
+	if db == nil {
+		db = r.db
+	}
+	return db.Delete(&category).Error
 }
