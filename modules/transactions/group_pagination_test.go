@@ -46,8 +46,9 @@ func (r *stubPaginatedGroupRepo) GetTransactionByUserIDPaginated(_ uuid.UUID, _ 
 func (r *stubPaginatedGroupRepo) GetTransactionByGroupID(uuid.UUID, time.Time, time.Time) ([]Transactions, error) {
 	return nil, nil
 }
-func (r *stubPaginatedGroupRepo) GetTransactionByGroupIDPaginated(_ uuid.UUID, _ time.Time, _ time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *stubPaginatedGroupRepo) GetTransactionByGroupIDPaginated(_ uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
 	r.gotType = txType
+	r.gotSearch = search
 	r.gotPage = page
 	r.gotLimit = limit
 	return r.items, r.summary, r.total, nil
@@ -73,19 +74,19 @@ func TestGetTransactionByGroupIDPaginated(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 
-	res, err := svc.GetTransactionByGroupIDPaginated(userID, groupID, start, end, "", 0, 0)
+	res, err := svc.GetTransactionByGroupIDPaginated(userID, groupID, start, end, "", "makan", 0, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if repo.gotPage != 1 || repo.gotLimit != 5 {
-		t.Fatalf("expected default page=1 limit=5, got page=%d limit=%d", repo.gotPage, repo.gotLimit)
+	if repo.gotPage != 1 || repo.gotLimit != 5 || repo.gotSearch != "makan" {
+		t.Fatalf("expected default page=1 limit=5 search=makan, got page=%d limit=%d search=%q", repo.gotPage, repo.gotLimit, repo.gotSearch)
 	}
 	if res.Pagination.TotalItems != 13 || res.Pagination.TotalPages != 3 {
 		t.Fatalf("expected total_items=13 total_pages=3, got %+v", res.Pagination)
 	}
 
 	// Unauthorized non-member must fail
-	if _, err := svc.GetTransactionByGroupIDPaginated(uuid.New(), groupID, start, end, "expense", 1, 5); err == nil {
+	if _, err := svc.GetTransactionByGroupIDPaginated(uuid.New(), groupID, start, end, "expense", "", 1, 5); err == nil {
 		t.Fatalf("expected forbidden error for non-member")
 	}
 

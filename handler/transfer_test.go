@@ -19,10 +19,11 @@ import (
 type stubTxService struct {
 	gotUserID     uuid.UUID
 	gotReq        transactions.TransferRequest
-	gotGroupID    uuid.UUID
-	gotGroupType  string
-	gotGroupPage  int
-	gotGroupLimit int
+	gotGroupID     uuid.UUID
+	gotGroupType   string
+	gotGroupSearch string
+	gotGroupPage   int
+	gotGroupLimit  int
 	gotUserSearch string
 	gotUserScope  string
 	gotUserType   string
@@ -69,10 +70,11 @@ func (s *stubTxService) GetTransactionByUserIDPaginated(userID uuid.UUID, _ time
 func (s *stubTxService) GetTransactionByGroupID(uuid.UUID, uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
 	return nil, nil
 }
-func (s *stubTxService) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, _ time.Time, _ time.Time, txType string, page, limit int) (transactions.PaginatedGroupTransactionsResult, error) {
+func (s *stubTxService) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) (transactions.PaginatedGroupTransactionsResult, error) {
 	s.gotUserID = userID
 	s.gotGroupID = groupID
 	s.gotGroupType = txType
+	s.gotGroupSearch = search
 	s.gotGroupPage = page
 	s.gotGroupLimit = limit
 	return s.paginatedRes, s.err

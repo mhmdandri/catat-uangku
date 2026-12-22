@@ -240,10 +240,9 @@ func parseTransactionListQuery(c *gin.Context, allowUserFilters bool) (transacti
 	limitParam := strings.TrimSpace(c.Query("limit"))
 	typeParam := strings.TrimSpace(strings.ToLower(c.Query("type")))
 	scopeParam := ""
-	searchParam := ""
+	searchParam := strings.TrimSpace(c.Query("q"))
 	if allowUserFilters {
 		scopeParam = strings.TrimSpace(strings.ToLower(c.Query("scope")))
-		searchParam = strings.TrimSpace(c.Query("q"))
 	}
 
 	if typeParam != "" && typeParam != "all" && typeParam != "income" && typeParam != "expense" {
@@ -323,7 +322,7 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 		return
 	}
 	if listQuery.isPaginated {
-		res, err := h.transactionService.GetTransactionByGroupIDPaginated(userID, groupID, startDate, endDate, listQuery.txType, listQuery.page, listQuery.limit)
+		res, err := h.transactionService.GetTransactionByGroupIDPaginated(userID, groupID, startDate, endDate, listQuery.txType, listQuery.search, listQuery.page, listQuery.limit)
 		if err != nil {
 			if errors.Is(err, common.ErrForbidden) {
 				c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})

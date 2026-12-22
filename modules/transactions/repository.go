@@ -18,7 +18,7 @@ type Repository interface {
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 	GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
-	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
+	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 }
 
 type repository struct {
@@ -96,8 +96,8 @@ func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDa
 	return transactions, err
 }
 
-func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", "", page, limit)
+func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", search, page, limit)
 }
 
 func (r *repository) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
@@ -166,8 +166,13 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	trimmedSearch := strings.TrimSpace(search)
 	if trimmedSearch != "" {
 		pattern := "%" + likeEscaper.Replace(strings.ToLower(trimmedSearch)) + "%"
-		searchClause := `(LOWER(COALESCE(transactions.title, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR CAST(transactions.total_amount AS TEXT) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(COALESCE(a.name, '')) LIKE ? ESCAPE '\'))`
-		dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern, pattern)
+		if scopeCol == "group_id" {
+			searchClause := `(LOWER(COALESCE(transactions.title, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR CAST(transactions.total_amount AS TEXT) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(COALESCE(a.name, '')) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM users u WHERE u.id = transactions.created_by_user_id AND LOWER(COALESCE(u.name, '')) LIKE ? ESCAPE '\'))`
+			dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern, pattern, pattern)
+		} else {
+			searchClause := `(LOWER(COALESCE(transactions.title, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(transactions.description, '')) LIKE ? ESCAPE '\' OR CAST(transactions.total_amount AS TEXT) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM categories c WHERE c.id = transactions.category_id AND LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\') OR EXISTS (SELECT 1 FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = transactions.id AND LOWER(COALESCE(a.name, '')) LIKE ? ESCAPE '\'))`
+			dataQuery = dataQuery.Where(searchClause, pattern, pattern, pattern, pattern, pattern)
+		}
 	}
 
 	// Isolate statement state so Count and Find do not share mutable GORM clauses.

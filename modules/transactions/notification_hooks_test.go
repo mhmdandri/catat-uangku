@@ -71,7 +71,7 @@ func (r *stubTxDeleteRepo) GetTransactionByUserIDPaginated(uuid.UUID, time.Time,
 func (r *stubTxDeleteRepo) GetTransactionByGroupID(uuid.UUID, time.Time, time.Time) ([]Transactions, error) {
 	return nil, nil
 }
-func (r *stubTxDeleteRepo) GetTransactionByGroupIDPaginated(uuid.UUID, time.Time, time.Time, string, int, int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *stubTxDeleteRepo) GetTransactionByGroupIDPaginated(uuid.UUID, time.Time, time.Time, string, string, int, int) ([]Transactions, TransactionSummary, int64, error) {
 	return nil, TransactionSummary{}, 0, nil
 }
 

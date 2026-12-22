@@ -41,7 +41,7 @@ type Service interface {
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
-	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error)
+	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
 }
 type Notifier interface {
 	NotifyGroupTransactionCreated(groupID, txID, actorID uuid.UUID, title, txType string, amount float64, currency string)
@@ -408,13 +408,13 @@ func buildPaginatedResult(items []Transactions, summary TransactionSummary, tota
 	}
 }
 
-func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType string, page, limit int) (PaginatedGroupTransactionsResult, error) {
+func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error) {
 	if err := common.EnsureGroupMember(s.db, groupID, userID); err != nil {
 		return PaginatedGroupTransactionsResult{}, err
 	}
 	page, limit = normalizePagination(page, limit)
 
-	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, page, limit)
+	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, search, page, limit)
 	if err != nil {
 		return PaginatedGroupTransactionsResult{}, err
 	}
