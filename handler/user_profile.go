@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -132,6 +133,48 @@ func (h *userProfileHandler) UploadAvatar(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"data": userprofile.FormatUserProfileResponse(profile),
 	})
+}
+
+// DeleteAvatar godoc
+// @Summary Hapus avatar
+// @Tags Profile
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {object} ProfileDataResponse
+// @Failure 400 {object} ErrorResponse
+// @Router /profile/avatar [delete]
+func (h *userProfileHandler) DeleteAvatar(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	profile, prevAvatar, err := h.profileService.DeleteAvatar(userID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	removeLocalAvatarFile(prevAvatar)
+	c.JSON(http.StatusOK, gin.H{
+		"data": userprofile.FormatUserProfileResponse(profile),
+	})
+}
+
+func removeLocalAvatarFile(avatarURL string) {
+	trimmed := strings.TrimSpace(avatarURL)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/uploads/avatars/") {
+		return
+	}
+	rel := strings.TrimPrefix(trimmed, "/")
+	cleaned := filepath.Clean(rel)
+	baseDir := filepath.Clean(filepath.Join("uploads", "avatars"))
+	if !strings.HasPrefix(cleaned, baseDir+string(os.PathSeparator)) {
+		return
+	}
+	_ = os.Remove(cleaned)
 }
 
 func userIDFromContext(c *gin.Context) (uuid.UUID, bool) {

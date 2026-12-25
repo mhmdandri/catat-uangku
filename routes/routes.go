@@ -85,6 +85,7 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)
 		v1.POST("/profile/avatar", userProfileHandler.UploadAvatar)
+		v1.DELETE("/profile/avatar", userProfileHandler.DeleteAvatar)
 		v1.GET("/users", userHandler.GetAllUsers)
 		v1.POST("/users", userHandler.PostUserHandler)
 		v1.PUT("/users/password", userHandler.ChangePassword)

@@ -16,6 +16,7 @@ type Service interface {
 	Update(userID uuid.UUID, req UpdateProfileRequest) (UserProfile, error)
 	EnsureDefaultProfile(userID uuid.UUID, name, email string) (UserProfile, error)
 	UpdateAvatar(userID uuid.UUID, avatarPath string) (UserProfile, error)
+	DeleteAvatar(userID uuid.UUID) (UserProfile, string, error)
 }
 
 type service struct {
@@ -166,6 +167,26 @@ func (s *service) UpdateAvatar(userID uuid.UUID, avatarPath string) (UserProfile
 		return UserProfile{}, fmt.Errorf("gagal memperbarui avatar: %w", err)
 	}
 	return updated, nil
+}
+
+func (s *service) DeleteAvatar(userID uuid.UUID) (UserProfile, string, error) {
+	profile, err := s.repository.GetProfileByUserID(userID)
+	if err != nil {
+		return UserProfile{}, "", fmt.Errorf("profil user tidak ditemukan: %w", err)
+	}
+	prevAvatar := ""
+	if profile.AvatarURL != nil {
+		prevAvatar = strings.TrimSpace(*profile.AvatarURL)
+	}
+	if profile.AvatarURL == nil || prevAvatar == "" {
+		return profile, "", nil
+	}
+	profile.AvatarURL = nil
+	updated, err := s.repository.Update(profile)
+	if err != nil {
+		return UserProfile{}, "", fmt.Errorf("gagal menghapus avatar: %w", err)
+	}
+	return updated, prevAvatar, nil
 }
 
 func calculateAge(birthdate *time.Time) *int {

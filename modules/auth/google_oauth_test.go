@@ -163,6 +163,9 @@ func (p *memProfileSvc) EnsureDefaultProfile(userID uuid.UUID, name, email strin
 func (p *memProfileSvc) UpdateAvatar(userID uuid.UUID, avatarPath string) (userprofile.UserProfile, error) {
 	return userprofile.UserProfile{}, nil
 }
+func (p *memProfileSvc) DeleteAvatar(userID uuid.UUID) (userprofile.UserProfile, string, error) {
+	return userprofile.UserProfile{}, "", nil
+}
 
 func withTestJWTConfig(t *testing.T) {
 	t.Helper()
