@@ -67,7 +67,7 @@ func NewMailAPIMailer() *MailAPIMailer {
 	}
 	fromName := strings.TrimSpace(os.Getenv("MAIL_FROM_NAME"))
 	if fromName == "" {
-		fromName = "CatatUangku"
+		fromName = "Natakas"
 	}
 
 	return &MailAPIMailer{

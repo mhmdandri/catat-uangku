@@ -313,7 +313,7 @@ func TestMailAPIMailerContract(t *testing.T) {
 	t.Setenv("MAIL_API_URL", server.URL)
 	t.Setenv("MAIL_API_KEY", "secret-key-123")
 	t.Setenv("MAIL_FROM_EMAIL", "no-reply@mohaproject.tech")
-	t.Setenv("MAIL_FROM_NAME", "CatatUangku")
+	t.Setenv("MAIL_FROM_NAME", "Natakas")
 
 	mailer := NewMailAPIMailer()
 
@@ -323,7 +323,7 @@ func TestMailAPIMailerContract(t *testing.T) {
 	if receivedAPIKey != "secret-key-123" {
 		t.Fatalf("expected X-API-Key secret-key-123, got %q", receivedAPIKey)
 	}
-	if receivedBody["from_email"] != "no-reply@mohaproject.tech" || receivedBody["from_name"] != "CatatUangku" {
+	if receivedBody["from_email"] != "no-reply@mohaproject.tech" || receivedBody["from_name"] != "Natakas" {
 		t.Fatalf("unexpected sender override: %#v", receivedBody)
 	}
 

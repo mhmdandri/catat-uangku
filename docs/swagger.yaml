@@ -602,9 +602,9 @@ definitions:
     type: object
 info:
   contact: {}
-  description: Swagger documentation untuk layanan CatatUangku. Import file JSON-nya
+  description: Swagger documentation untuk layanan Natakas. Import file JSON-nya
     ke Postman untuk koleksi otomatis.
-  title: CatatUangku API
+  title: Natakas API
   version: "1.0"
 paths:
   /accounts:

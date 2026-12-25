@@ -14,6 +14,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("COOKIE_SECURE", "")
 	t.Setenv("COOKIE_SAMESITE", "")
 	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	t.Setenv("FRONTEND_URL", "")
 
 	LoadConfig()
 
@@ -132,5 +133,81 @@ func TestLoadConfigGoogleOAuthProductionRequiresExplicitRedirect(t *testing.T) {
 
 	if Cfg.GoogleRedirectURL != "" {
 		t.Fatalf("expected empty GoogleRedirectURL in production when unset, got %q", Cfg.GoogleRedirectURL)
+	}
+}
+
+func TestLoadConfigProductionIgnoresDevEnvLocal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DB_HOST=base-db\nJWT_SECRET=base-secret\n"), 0600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env.local"), []byte("DB_HOST=localhost\n"), 0600); err != nil {
+		t.Fatalf("write .env.local: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env.production"), []byte("DB_HOST=catat-db\n"), 0600); err != nil {
+		t.Fatalf("write .env.production: %v", err)
+	}
+
+	for _, key := range []string{"DB_HOST", "JWT_SECRET"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+	t.Setenv("APP_ENV", "production")
+	t.Chdir(dir)
+
+	LoadConfig()
+
+	if Cfg.AppEnv != "production" {
+		t.Fatalf("expected AppEnv production, got %q", Cfg.AppEnv)
+	}
+	if Cfg.DBHost != "catat-db" {
+		t.Fatalf("expected .env.production DB_HOST=catat-db (not .env.local), got %q", Cfg.DBHost)
+	}
+	if Cfg.JWTSecret != "base-secret" {
+		t.Fatalf("expected .env fallback JWT_SECRET=base-secret, got %q", Cfg.JWTSecret)
+	}
+}
+
+func TestLoadConfigDevelopmentLoadsEnvDevelopment(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DB_HOST=base-db\nDB_PORT=5432\n"), 0600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env.development"), []byte("DB_HOST=127.0.0.1\nDB_PORT=15432\n"), 0600); err != nil {
+		t.Fatalf("write .env.development: %v", err)
+	}
+
+	for _, key := range []string{"APP_ENV", "DB_HOST", "DB_PORT"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+	t.Chdir(dir)
+
+	LoadConfig()
+
+	if Cfg.AppEnv != "development" {
+		t.Fatalf("expected AppEnv development, got %q", Cfg.AppEnv)
+	}
+	if Cfg.DBHost != "127.0.0.1" {
+		t.Fatalf("expected .env.development DB_HOST=127.0.0.1, got %q", Cfg.DBHost)
+	}
+	if Cfg.DBPort != "15432" {
+		t.Fatalf("expected .env.development DB_PORT=15432, got %q", Cfg.DBPort)
+	}
+}
+
+func TestLoadConfigCORSFallsBackToFrontendURL(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	t.Setenv("FRONTEND_URL", "https://uangku.mohaproject.tech/")
+
+	LoadConfig()
+
+	want := []string{"https://uangku.mohaproject.tech"}
+	if !reflect.DeepEqual(Cfg.CORSAllowedOrigins, want) {
+		t.Fatalf("expected CORSAllowedOrigins %#v, got %#v", want, Cfg.CORSAllowedOrigins)
 	}
 }

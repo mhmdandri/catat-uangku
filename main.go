@@ -14,9 +14,9 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
 
-// @title CatatUangku API
+// @title Natakas API
 // @version 1.0
-// @description Swagger documentation untuk layanan CatatUangku. Import file JSON-nya ke Postman untuk koleksi otomatis.
+// @description Swagger documentation untuk layanan Natakas. Import file JSON-nya ke Postman untuk koleksi otomatis.
 // @BasePath /api/v1
 // @schemes http https
 // @securityDefinitions.apikey BearerAuth

@@ -5,8 +5,8 @@
     ],
     "swagger": "2.0",
     "info": {
-        "description": "Swagger documentation untuk layanan CatatUangku. Import file JSON-nya ke Postman untuk koleksi otomatis.",
-        "title": "CatatUangku API",
+        "description": "Swagger documentation untuk layanan Natakas. Import file JSON-nya ke Postman untuk koleksi otomatis.",
+        "title": "Natakas API",
         "contact": {},
         "version": "1.0"
     },

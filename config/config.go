@@ -38,19 +38,31 @@ type Config struct {
 
 var Cfg *Config
 
-// LoadConfig memuat konfigurasi aplikasi dari .env.local (jika ada), .env, dan environment variables.
+// LoadConfig memuat konfigurasi aplikasi berdasarkan APP_ENV:
+// - production: process env > .env.production.local > .env.production > .env
+// - development (default): process env > .env.development.local > .env.local > .env.development > .env
 func LoadConfig() {
-	loadedAny := false
-	if err := godotenv.Load(".env.local"); err == nil {
-		loadedAny = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("gagal memuat .env.local: %v", err)
+	initialEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	var envFiles []string
+	switch initialEnv {
+	case "production":
+		envFiles = []string{".env.production.local", ".env.production", ".env"}
+	case "", "development":
+		envFiles = []string{".env.development.local", ".env.local", ".env.development", ".env"}
+	default:
+		envFiles = []string{".env." + initialEnv + ".local", ".env.local", ".env." + initialEnv, ".env"}
 	}
 
-	if err := godotenv.Load(); err == nil {
-		loadedAny = true
-	} else if !loadedAny {
-		log.Println(".env tidak ada, silahkan cek kembali")
+	loadedAny := false
+	for _, filename := range envFiles {
+		if err := godotenv.Load(filename); err == nil {
+			loadedAny = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("gagal memuat %s: %v", filename, err)
+		}
+	}
+	if !loadedAny {
+		log.Println("file .env tidak ditemukan, menggunakan environment variables proses")
 	}
 
 	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
@@ -69,7 +81,7 @@ func LoadConfig() {
 		}
 	}
 
-	corsAllowedOrigins := parseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	corsAllowedOrigins := parseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"), os.Getenv("FRONTEND_URL"))
 
 	Cfg = &Config{
 		AppPort:    appPort,
@@ -145,21 +157,22 @@ func normalizePort(raw, fallback string) string {
 	return port
 }
 
-func parseAllowedOrigins(raw string) []string {
-	defaultOrigins := []string{"http://localhost:3000"}
-	if strings.TrimSpace(raw) == "" {
-		return defaultOrigins
-	}
-	parts := strings.Split(raw, ",")
-	origins := make([]string, 0, len(parts))
-	for _, part := range parts {
-		origin := strings.TrimRight(strings.TrimSpace(part), "/")
-		if origin != "" {
-			origins = append(origins, origin)
+func parseAllowedOrigins(raw, frontendURL string) []string {
+	if strings.TrimSpace(raw) != "" {
+		parts := strings.Split(raw, ",")
+		origins := make([]string, 0, len(parts))
+		for _, part := range parts {
+			origin := strings.TrimRight(strings.TrimSpace(part), "/")
+			if origin != "" {
+				origins = append(origins, origin)
+			}
+		}
+		if len(origins) > 0 {
+			return origins
 		}
 	}
-	if len(origins) == 0 {
-		return defaultOrigins
+	if fallback := strings.TrimRight(strings.TrimSpace(frontendURL), "/"); fallback != "" {
+		return []string{fallback}
 	}
-	return origins
+	return []string{"http://localhost:3000"}
 }

@@ -54,7 +54,7 @@ func TestMailAPIMailer_GroupInvitationStrictContractAndEscaping(t *testing.T) {
 	t.Setenv("MAIL_API_URL", server.URL)
 	t.Setenv("MAIL_API_KEY", "invite-key-999")
 	t.Setenv("MAIL_FROM_EMAIL", "no-reply@mohaproject.tech")
-	t.Setenv("MAIL_FROM_NAME", "CatatUangku")
+	t.Setenv("MAIL_FROM_NAME", "Natakas")
 	t.Setenv("FRONTEND_URL", "https://uangku.mohaproject.tech/")
 
 	m := NewMailAPIMailer()
