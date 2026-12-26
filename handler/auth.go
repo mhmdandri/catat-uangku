@@ -46,6 +46,14 @@ type loginBody struct {
 func (h *authHandler) GoogleLogin(c *gin.Context) {
 	remember := c.Query("remember") == "true"
 	state := uuid.NewString()
+	if c.FullPath() == "/api/v1/auth/google/mobile" {
+		challenge := c.Query("challenge")
+		if !validMobileChallenge(challenge) {
+			c.JSON(400, gin.H{"error": "challenge tidak valid"})
+			return
+		}
+		state = "mobile." + challenge + "." + state
+	}
 	loginURL, err := h.authService.GoogleLoginURL(state)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
@@ -57,6 +65,10 @@ func (h *authHandler) GoogleLogin(c *gin.Context) {
 	setAuthCookieWithSameSite(c, "oauth_state", state, maxAge, sameSite)
 	setAuthCookieWithSameSite(c, "oauth_remember", strconv.FormatBool(remember), maxAge, sameSite)
 
+	if mobileChallenge(state) != "" {
+		c.Redirect(http.StatusFound, loginURL)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"url": loginURL})
 }
 
@@ -105,6 +117,16 @@ func (h *authHandler) GoogleCallback(c *gin.Context) {
 		return
 	}
 
+	if challenge := mobileChallenge(stateQuery); challenge != "" {
+		clearOAuthTempCookies()
+		if c.Query("error") != "" || c.Query("code") == "" {
+			c.Redirect(http.StatusFound, mobileReturn+"?error=cancelled")
+			return
+		}
+		ticket := saveMobileGrant(challenge, c.Query("code"), remember)
+		c.Redirect(http.StatusFound, mobileReturn+"?ticket="+ticket)
+		return
+	}
 	if oauthErr := c.Query("error"); oauthErr != "" {
 		redirectWithError("login Google dibatalkan")
 		return
@@ -123,8 +145,10 @@ func (h *authHandler) GoogleCallback(c *gin.Context) {
 	}
 
 	clearOAuthTempCookies()
+	finishGoogle(c, result, remember, frontendRedirect)
+}
+func finishGoogle(c *gin.Context, result auth.GoogleCallbackResult, remember bool, frontendRedirect string) {
 	sameSite := oauthCookieSameSite()
-
 	if result.NeedsSetup {
 		setAuthCookie(c, "access_token", "", -1)
 		setAuthCookie(c, "refresh_token", "", -1)

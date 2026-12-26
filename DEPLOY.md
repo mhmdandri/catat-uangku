@@ -72,9 +72,9 @@ Backend otomatis memilih file `.env` berdasarkan `APP_ENV` (prioritas dari terti
 
 ## 3. Menjalankan Developer Mode (Lokal)
 
-1. Salin template developer:
+1. Salin template environment:
    ```bash
-   cp .env.development.example .env.local
+   cp .env.example .env.local
    ```
 2. Sesuaikan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME` dengan PostgreSQL lokal Anda.
 3. Jalankan backend:
@@ -95,7 +95,7 @@ docker network create moha_network || true
 
 ### Langkah 2: Buat File `.env` Production
 ```bash
-cp .env.production.example .env
+cp .env.example .env
 chmod 600 .env
 ```
 
