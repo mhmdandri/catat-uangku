@@ -232,8 +232,17 @@ func (s *service) Update(userID, ID uuid.UUID, transactionReq TransactionRequest
 				return err
 			}
 		}
-		if err := s.ensureCategoryAccess(tx, transactionReq.CategoryID, userID, groupID); err != nil {
-			return err
+		categoryUnchanged := transactionReq.CategoryID == existingTransaction.CategoryID &&
+			transactionReq.Scope == existingTransaction.Scope &&
+			uuidPtrEqual(groupID, existingTransaction.GroupID)
+		if categoryUnchanged {
+			if err := s.ensureExists(tx, "categories", transactionReq.CategoryID); err != nil {
+				return err
+			}
+		} else {
+			if err := s.ensureCategoryAccess(tx, transactionReq.CategoryID, userID, groupID); err != nil {
+				return err
+			}
 		}
 		account, err := s.getAccountForUser(tx, transactionReq.AccountID, userID)
 		if err != nil {
@@ -466,22 +475,40 @@ func (s *service) ensureExists(tx *gorm.DB, table string, id uuid.UUID) error {
 	return nil
 }
 
+func uuidPtrEqual(a, b *uuid.UUID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 func (s *service) ensureCategoryAccess(tx *gorm.DB, categoryID, userID uuid.UUID, groupID *uuid.UUID) error {
 	var category categories.Category
 	if err := tx.First(&category, "id = ?", categoryID).Error; err != nil {
 		return err
 	}
 	if category.GroupID != nil {
-		if groupID == nil || *category.GroupID != *groupID {
+		if groupID != nil {
+			if *category.GroupID != *groupID {
+				return common.ErrForbidden
+			}
+			return common.EnsureGroupMember(tx, *category.GroupID, userID)
+		}
+		if category.OwnerUserID == nil || *category.OwnerUserID != userID {
 			return common.ErrForbidden
 		}
-		if err := common.EnsureGroupMember(tx, *category.GroupID, userID); err != nil {
-			return err
-		}
-		return nil
+		return common.EnsureGroupMember(tx, *category.GroupID, userID)
 	}
-	if category.OwnerUserID != nil && *category.OwnerUserID != userID {
-		return common.ErrForbidden
+	if category.OwnerUserID != nil {
+		if groupID != nil {
+			return common.ErrForbidden
+		}
+		if *category.OwnerUserID != userID {
+			return common.ErrForbidden
+		}
 	}
 	return nil
 }

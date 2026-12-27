@@ -2,6 +2,7 @@ package auth
 
 import (
 	"catatan-keuangan/config"
+	"catatan-keuangan/modules/common"
 	userprofile "catatan-keuangan/modules/user_profile"
 	"catatan-keuangan/modules/users"
 	"context"
@@ -470,12 +471,13 @@ func (s *service) Me(userID uuid.UUID) (MeResponse, error) {
 	}
 
 	userProfile := MeUserProfile{
-		FirstName: firstName,
-		LastName:  stringValue(profile.LastName),
-		Phone:     stringValue(profile.Phone),
-		Address:   stringValue(profile.Address),
-		Bio:       stringValue(profile.Bio),
-		AvatarURL: stringValue(profile.AvatarURL),
+		FirstName:      firstName,
+		LastName:       stringValue(profile.LastName),
+		Phone:          stringValue(profile.Phone),
+		Address:        stringValue(profile.Address),
+		Bio:            stringValue(profile.Bio),
+		AvatarURL:      stringValue(profile.AvatarURL),
+		PeriodStartDay: common.NormalizePeriodStartDay(profile.PeriodStartDay),
 	}
 
 	return MeResponse{

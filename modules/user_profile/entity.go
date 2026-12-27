@@ -17,8 +17,9 @@ type UserProfile struct {
 	Bio        *string    `gorm:"type:text" json:"bio,omitempty"`
 	Birthdate  *time.Time `json:"birthdate,omitempty"`
 	Age        *int       `json:"age,omitempty"`
-	IsVerified bool       `gorm:"default:false" json:"is_verified"`
-	AvatarURL  *string    `gorm:"type:varchar(255)" json:"avatar_url,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	IsVerified     bool       `gorm:"default:false" json:"is_verified"`
+	AvatarURL      *string    `gorm:"type:varchar(255)" json:"avatar_url,omitempty"`
+	PeriodStartDay int        `gorm:"not null;default:1" json:"period_start_day"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }

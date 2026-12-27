@@ -14,12 +14,13 @@ type MeSummary struct {
 }
 
 type MeUserProfile struct {
-	FirstName string `json:"firstName"`
-	LastName  string `json:"lastName"`
-	Phone     string `json:"phone"`
-	Address   string `json:"address"`
-	Bio       string `json:"bio"`
-	AvatarURL string `json:"avatarUrl"`
+	FirstName      string `json:"firstName"`
+	LastName       string `json:"lastName"`
+	Phone          string `json:"phone"`
+	Address        string `json:"address"`
+	Bio            string `json:"bio"`
+	AvatarURL      string `json:"avatarUrl"`
+	PeriodStartDay int    `json:"periodStartDay"`
 }
 
 type MeData struct {

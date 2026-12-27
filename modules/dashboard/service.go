@@ -23,9 +23,10 @@ type Service interface {
 }
 
 type service struct {
-	repo        Repository
-	accountRepo accounts.Repository
-	nowFunc     func() time.Time
+	repo             Repository
+	accountRepo      accounts.Repository
+	userPeriodLookup func(userID uuid.UUID) int
+	nowFunc          func() time.Time
 }
 
 func NewService(repo Repository, accountRepo accounts.Repository) *service {
@@ -36,6 +37,18 @@ func NewService(repo Repository, accountRepo accounts.Repository) *service {
 	}
 }
 
+func (s *service) WithUserPeriodLookup(fn func(userID uuid.UUID) int) *service {
+	s.userPeriodLookup = fn
+	return s
+}
+
+func (s *service) resolveUserPeriodStartDay(userID uuid.UUID) int {
+	if s.userPeriodLookup == nil {
+		return 1
+	}
+	return common.NormalizePeriodStartDay(s.userPeriodLookup(userID))
+}
+
 // GetSummary mengumpulkan ringkasan saldo rekening, arus kas bulanan, pengeluaran kategori, dan transaksi terbaru user.
 func (s *service) GetSummary(userID uuid.UUID, months int) (DashboardSummaryResponse, error) {
 	months = clampMonths(months)
@@ -43,20 +56,24 @@ func (s *service) GetSummary(userID uuid.UUID, months int) (DashboardSummaryResp
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	currentMonthStart, nextMonthStart := common.MonthBoundsJakarta(nowFn())
-	rangeStart := currentMonthStart.AddDate(0, -(months - 1), 0)
+	startDay := s.resolveUserPeriodStartDay(userID)
+	windows := common.BuildPeriodSeriesJakarta(nowFn(), startDay, months)
+	currentWindow := windows[len(windows)-1]
+	currentPeriodStart := currentWindow.Start
+	nextPeriodStart := currentWindow.EndExclusive
+	rangeStart := windows[0].Start
 
 	userAccounts, err := s.accountRepo.FindByUserID(userID)
 	if err != nil {
 		return DashboardSummaryResponse{}, err
 	}
 
-	metrics, err := s.repo.GetTransactionMetrics(userID, rangeStart, nextMonthStart)
+	metrics, err := s.repo.GetTransactionMetrics(userID, rangeStart, nextPeriodStart)
 	if err != nil {
 		return DashboardSummaryResponse{}, err
 	}
 
-	categoryRows, err := s.repo.GetExpenseByCategory(userID, currentMonthStart, nextMonthStart)
+	categoryRows, err := s.repo.GetExpenseByCategory(userID, currentPeriodStart, nextPeriodStart)
 	if err != nil {
 		return DashboardSummaryResponse{}, err
 	}
@@ -67,10 +84,11 @@ func (s *service) GetSummary(userID uuid.UUID, months int) (DashboardSummaryResp
 	}
 
 	return DashboardSummaryResponse{
+		Period:             common.BuildPeriodInfo(currentPeriodStart, nextPeriodStart, startDay),
 		AccountsSummary:    accounts.BuildAccountSummaryByCurrency(userAccounts),
 		Accounts:           accounts.FormatAccountListItemResponses(userAccounts),
-		CurrentMonth:       buildCurrentMonthSummary(currentMonthStart, nextMonthStart, metrics),
-		MonthlyCashflow:    buildMonthlyCashflow(currentMonthStart, months, metrics),
+		CurrentMonth:       buildCurrentMonthSummary(currentPeriodStart, nextPeriodStart, metrics),
+		MonthlyCashflow:    buildCashflowByWindows(windows, metrics),
 		ExpenseByCategory:  formatCategoryExpenses(categoryRows),
 		RecentTransactions: transactions.FormatTransactionResponses(recentTx),
 	}, nil
@@ -104,6 +122,38 @@ func buildCurrentMonthSummary(monthStart, nextMonthStart time.Time, rows []Trans
 	}
 	summary.NetCashflow = summary.TotalIncome - summary.TotalExpense
 	return summary
+}
+
+func buildCashflowByWindows(windows []common.PeriodWindow, rows []TransactionMetricRow) []MonthlyCashflowPoint {
+	points := make([]MonthlyCashflowPoint, len(windows))
+	for i, w := range windows {
+		points[i] = MonthlyCashflowPoint{
+			Year:      w.Year,
+			Month:     w.Month,
+			Label:     w.Label,
+			StartDate: w.Start.Format("2006-01-02"),
+			EndDate:   w.InclusiveEnd.Format("2006-01-02"),
+		}
+	}
+	if len(windows) == 0 {
+		return points
+	}
+	loc := windows[0].Start.Location()
+	for _, row := range rows {
+		d := row.Date.In(loc)
+		for i, w := range windows {
+			if !d.Before(w.Start) && d.Before(w.EndExclusive) {
+				switch row.Type {
+				case "income":
+					points[i].Income += row.TotalAmount
+				case "expense":
+					points[i].Expense += math.Abs(row.TotalAmount)
+				}
+				break
+			}
+		}
+	}
+	return points
 }
 
 func buildMonthlyCashflow(currentMonthStart time.Time, months int, rows []TransactionMetricRow) []MonthlyCashflowPoint {

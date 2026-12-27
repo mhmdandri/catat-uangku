@@ -8,6 +8,7 @@ import (
 	"catatan-keuangan/modules/attachments"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/categories"
+	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/dashboard"
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
@@ -19,6 +20,7 @@ import (
 	"catatan-keuangan/modules/users"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func InitRoutes(r *gin.Engine) {
@@ -31,8 +33,17 @@ func InitRoutes(r *gin.Engine) {
 	accountRepository := accounts.NewRepository(database.DB)
 	accountService := accounts.NewService(accountRepository, database.DB)
 	accountHandler := handler.NewAccountHandler(accountService)
+	userPeriodLookup := func(userID uuid.UUID) int {
+		profile, err := userProfileRepository.GetProfileByUserID(userID)
+		if err != nil {
+			return 1
+		}
+		return common.NormalizePeriodStartDay(profile.PeriodStartDay)
+	}
+
 	dashboardRepository := dashboard.NewRepository(database.DB)
-	dashboardService := dashboard.NewService(dashboardRepository, accountRepository)
+	dashboardService := dashboard.NewService(dashboardRepository, accountRepository).
+		WithUserPeriodLookup(userPeriodLookup)
 	dashboardHandler := handler.NewDashboardHandler(dashboardService)
 	sharedMailer := mailer.NewMailAPIMailer()
 	notificationRepository := notifications.NewRepository(database.DB)
@@ -40,10 +51,21 @@ func InitRoutes(r *gin.Engine) {
 	notificationHandler := handler.NewNotificationHandler(notificationService)
 
 	groupRepository := groups.NewRepository(database.DB)
+	groupPeriodLookup := func(groupID uuid.UUID) int {
+		var periodStartDay int
+		if err := database.DB.Table("groups").
+			Select("period_start_day").
+			Where("id = ?", groupID).
+			Scan(&periodStartDay).Error; err != nil {
+			return 1
+		}
+		return common.NormalizePeriodStartDay(periodStartDay)
+	}
 	groupService := groups.NewService(groupRepository, database.DB).WithNotifier(notificationService)
 	groupHandler := handler.NewGroupHandler(groupService)
 	reportRepository := reports.NewRepository(database.DB)
-	reportService := reports.NewService(reportRepository, groupRepository)
+	reportService := reports.NewService(reportRepository, groupRepository).
+		WithUserPeriodLookup(userPeriodLookup)
 	reportHandler := handler.NewReportHandler(reportService)
 	invitationRepository := invitations.NewRepository(database.DB)
 	invitationService := invitations.NewService(invitationRepository, database.DB).
@@ -58,7 +80,8 @@ func InitRoutes(r *gin.Engine) {
 	attachmentService := attachments.NewService(attachmentRepository, "uploads/attachments", "/uploads/attachments")
 	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService, categoryRepository).
 		WithNotifier(notificationService)
-	transactionHandler := handler.NewTransactionHandler(transactionService)
+	transactionHandler := handler.NewTransactionHandler(transactionService).
+		WithPeriodLookups(userPeriodLookup, groupPeriodLookup)
 	refreshRepository := auth.NewRefreshRepository(database.DB)
 	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB).
 		WithPendingInvitationNotifier(notificationService)

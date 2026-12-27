@@ -11,7 +11,7 @@ type Repository interface {
 	Create(group Group) (Group, error)
 	FindByID(ID uuid.UUID) (Group, error)
 	FindGroupByUserID(userID uuid.UUID) ([]Group, error)
-	Update(ID uuid.UUID, name, groupType string) error
+	Update(ID uuid.UUID, name, groupType string, periodStartDay *int) error
 	Delete(ID uuid.UUID) error
 	FindActiveMember(groupID, userID uuid.UUID) (groupmembers.GroupMember, error)
 	DeactivateMember(groupID, userID uuid.UUID) error
@@ -67,17 +67,36 @@ func (r *repository) FindGroupByUserID(userID uuid.UUID) ([]Group, error) {
 	return groups, nil
 }
 
-func (r *repository) Update(ID uuid.UUID, name, groupType string) error {
+func (r *repository) Update(ID uuid.UUID, name, groupType string, periodStartDay *int) error {
+	updates := map[string]interface{}{
+		"name": name,
+		"type": groupType,
+	}
+	if periodStartDay != nil {
+		updates["period_start_day"] = *periodStartDay
+	}
 	return r.db.Model(&Group{}).
 		Where("id = ?", ID).
-		Updates(map[string]interface{}{
-			"name": name,
-			"type": groupType,
-		}).Error
+		Updates(updates).Error
 }
 
 func (r *repository) Delete(ID uuid.UUID) error {
-	return r.db.Delete(&Group{}, "id = ?", ID).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`
+			UPDATE categories
+			SET group_id = NULL
+			WHERE group_id = ?
+			  AND owner_user_id IS NOT NULL
+			  AND EXISTS (
+				SELECT 1 FROM transactions t
+				WHERE t.category_id = categories.id
+				  AND t.scope = 'personal'
+			  )
+		`, ID).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&Group{}, "id = ?", ID).Error
+	})
 }
 
 func (r *repository) FindActiveMember(groupID, userID uuid.UUID) (groupmembers.GroupMember, error) {

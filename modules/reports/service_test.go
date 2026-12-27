@@ -15,14 +15,18 @@ import (
 )
 
 type stubReportRepo struct {
-	personalCount  int64
-	groupCount     int64
-	personalAccs   []accounts.Account
-	groupAccs      map[uuid.UUID][]accounts.Account
-	personalTxs    []transactions.Transactions
-	groupTxs       map[uuid.UUID][]transactions.Transactions
-	personalTrends []TrendMetricRow
-	groupTrends    map[uuid.UUID][]TrendMetricRow
+	personalCount      int64
+	groupCount         int64
+	personalAccs       []accounts.Account
+	groupAccs          map[uuid.UUID][]accounts.Account
+	personalTxs        []transactions.Transactions
+	groupTxs           map[uuid.UUID][]transactions.Transactions
+	personalTrends     []TrendMetricRow
+	groupTrends        map[uuid.UUID][]TrendMetricRow
+	gotPersonalStart   time.Time
+	gotPersonalEnd     time.Time
+	gotGroupStart      map[uuid.UUID]time.Time
+	gotGroupEnd        map[uuid.UUID]time.Time
 }
 
 func (r *stubReportRepo) CountPersonalTransactions(uuid.UUID) (int64, error) {
@@ -37,10 +41,20 @@ func (r *stubReportRepo) GetPersonalAccounts(uuid.UUID) ([]accounts.Account, err
 func (r *stubReportRepo) GetGroupAccounts(groupID uuid.UUID) ([]accounts.Account, error) {
 	return r.groupAccs[groupID], nil
 }
-func (r *stubReportRepo) GetPersonalTransactions(uuid.UUID, time.Time, time.Time) ([]transactions.Transactions, error) {
+func (r *stubReportRepo) GetPersonalTransactions(_ uuid.UUID, start, end time.Time) ([]transactions.Transactions, error) {
+	r.gotPersonalStart = start
+	r.gotPersonalEnd = end
 	return r.personalTxs, nil
 }
-func (r *stubReportRepo) GetGroupTransactions(groupID uuid.UUID, _, _ time.Time) ([]transactions.Transactions, error) {
+func (r *stubReportRepo) GetGroupTransactions(groupID uuid.UUID, start, end time.Time) ([]transactions.Transactions, error) {
+	if r.gotGroupStart == nil {
+		r.gotGroupStart = make(map[uuid.UUID]time.Time)
+	}
+	if r.gotGroupEnd == nil {
+		r.gotGroupEnd = make(map[uuid.UUID]time.Time)
+	}
+	r.gotGroupStart[groupID] = start
+	r.gotGroupEnd[groupID] = end
 	return r.groupTxs[groupID], nil
 }
 func (r *stubReportRepo) GetPersonalTrendMetrics(uuid.UUID, time.Time, time.Time) ([]TrendMetricRow, error) {
@@ -59,7 +73,7 @@ func (r *stubGroupRepo) FindByID(uuid.UUID) (groups.Group, error)     { return g
 func (r *stubGroupRepo) FindGroupByUserID(uuid.UUID) ([]groups.Group, error) {
 	return r.userGroups, nil
 }
-func (r *stubGroupRepo) Update(uuid.UUID, string, string) error { return nil }
+func (r *stubGroupRepo) Update(uuid.UUID, string, string, *int) error { return nil }
 func (r *stubGroupRepo) Delete(uuid.UUID) error                 { return nil }
 func (r *stubGroupRepo) FindActiveMember(uuid.UUID, uuid.UUID) (groupmembers.GroupMember, error) {
 	return groupmembers.GroupMember{}, nil
@@ -196,5 +210,60 @@ func TestGetFinancialReportGroupOnlyAndCombined(t *testing.T) {
 	}
 	if combinedRes.Personal == nil || len(combinedRes.Groups) != 1 {
 		t.Fatalf("expected both personal and group reports, got personal=%v groups=%d", combinedRes.Personal != nil, len(combinedRes.Groups))
+	}
+}
+
+func TestGetFinancialReportIndependentPersonalAndGroupPeriods(t *testing.T) {
+	userID := uuid.New()
+	groupA := uuid.New()
+	groupB := uuid.New()
+	loc := common.JakartaLocation()
+	now := time.Date(2026, time.December, 27, 14, 0, 0, 0, loc)
+
+	repo := &stubReportRepo{
+		personalCount: 1,
+		groupCount:    2,
+		groupAccs:     map[uuid.UUID][]accounts.Account{},
+		groupTxs:      map[uuid.UUID][]transactions.Transactions{},
+	}
+	groupRepo := &stubGroupRepo{
+		userGroups: []groups.Group{
+			{ID: groupA, Name: "Keluarga", Type: "family", PeriodStartDay: 1},
+			{ID: groupB, Name: "Proyek", Type: "project", PeriodStartDay: 15},
+		},
+	}
+
+	svc := NewService(repo, groupRepo).WithUserPeriodLookup(func(uuid.UUID) int { return 26 })
+	svc.nowFunc = func() time.Time { return now }
+
+	res, err := svc.GetFinancialReportWithOptions(userID, ReportQueryOptions{
+		Preset:       "this_period",
+		PeriodOffset: 0,
+		Months:       6,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Personal == nil {
+		t.Fatalf("expected Personal report")
+	}
+	if res.Personal.Period.StartDate != "2026-12-26" || res.Personal.Period.EndDate != "2027-01-25" || res.Personal.Period.StartDay != 26 {
+		t.Fatalf("unexpected personal period: %+v", res.Personal.Period)
+	}
+	if len(res.Groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(res.Groups))
+	}
+	if res.Groups[0].Period.StartDate != "2026-12-01" || res.Groups[0].Period.EndDate != "2026-12-31" || res.Groups[0].Period.StartDay != 1 {
+		t.Fatalf("unexpected group A period: %+v", res.Groups[0].Period)
+	}
+	if res.Groups[1].Period.StartDate != "2026-12-15" || res.Groups[1].Period.EndDate != "2027-01-14" || res.Groups[1].Period.StartDay != 15 {
+		t.Fatalf("unexpected group B period: %+v", res.Groups[1].Period)
+	}
+	if repo.gotPersonalStart.Format("2006-01-02") != "2026-12-26" || repo.gotGroupStart[groupA].Format("2006-01-02") != "2026-12-01" || repo.gotGroupStart[groupB].Format("2006-01-02") != "2026-12-15" {
+		t.Fatalf("repo queries did not use independent bounds: personal=%s gA=%s gB=%s",
+			repo.gotPersonalStart.Format("2006-01-02"),
+			repo.gotGroupStart[groupA].Format("2006-01-02"),
+			repo.gotGroupStart[groupB].Format("2006-01-02"),
+		)
 	}
 }

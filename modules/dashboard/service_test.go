@@ -167,3 +167,32 @@ func TestGetSummaryMonthBoundaryAcrossUTCAndJakarta(t *testing.T) {
 		t.Fatalf("unexpected current month summary utc=%+v jkt=%+v", utcCM, jktCM)
 	}
 }
+
+func TestGetSummaryCustomPeriodStartDay(t *testing.T) {
+	loc := time.FixedZone("Asia/Jakarta", 7*3600)
+	now := time.Date(2026, time.December, 27, 12, 0, 0, 0, loc)
+	repo := &stubDashRepo{
+		metrics: []TransactionMetricRow{
+			// 2026-12-25 -> previous period (26 Nov - 25 Des)
+			{Date: time.Date(2026, time.December, 25, 10, 0, 0, 0, loc), Type: "expense", TotalAmount: 200000},
+			// 2026-12-26 -> current period (26 Des 2026 - 25 Jan 2027)
+			{Date: time.Date(2026, time.December, 26, 10, 0, 0, 0, loc), Type: "income", TotalAmount: 5000000},
+		},
+	}
+	svc := NewService(repo, &stubDashAccountRepo{}).WithUserPeriodLookup(func(uuid.UUID) int { return 26 })
+	svc.nowFunc = func() time.Time { return now }
+
+	resp, err := svc.GetSummary(uuid.New(), 6)
+	if err != nil {
+		t.Fatalf("GetSummary failed: %v", err)
+	}
+	if resp.Period.StartDate != "2026-12-26" || resp.Period.EndDate != "2027-01-25" || resp.Period.StartDay != 26 {
+		t.Fatalf("unexpected dashboard period: %+v", resp.Period)
+	}
+	if resp.CurrentMonth.TotalIncome != 5000000 || resp.CurrentMonth.TotalExpense != 0 || resp.CurrentMonth.TransactionCount != 1 {
+		t.Fatalf("unexpected custom-period current month summary: %+v", resp.CurrentMonth)
+	}
+	if len(resp.MonthlyCashflow) != 6 || resp.MonthlyCashflow[5].Label != "Des-Jan" || resp.MonthlyCashflow[4].Expense != 200000 || resp.MonthlyCashflow[5].Income != 5000000 {
+		t.Fatalf("unexpected custom-period monthly cashflow: %+v", resp.MonthlyCashflow)
+	}
+}

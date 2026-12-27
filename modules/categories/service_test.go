@@ -193,7 +193,7 @@ func openTestCategoryDB(t *testing.T, records *[]catSQLRecord, isMember bool) *g
 	return openTestCategoryDBWithState(t, records, &catTestState{isMember: isMember, role: "member"})
 }
 
-func TestGetAllCategoriesForGroupOrdersGroupFirstAndChecksMembership(t *testing.T) {
+func TestGetAllCategoriesForGroupExcludesPersonalAndChecksMembership(t *testing.T) {
 	userID := uuid.New()
 	groupID := uuid.New()
 
@@ -221,15 +221,18 @@ func TestGetAllCategoriesForGroupOrdersGroupFirstAndChecksMembership(t *testing.
 	if catQuery == nil {
 		t.Fatalf("expected categories SELECT query, got %v", memberRecords)
 	}
-	if !strings.Contains(catQuery.query, "categories.group_id = $1") {
-		t.Fatalf("expected group_id filter in query: %s", catQuery.query)
+	if !strings.Contains(catQuery.query, "categories.group_id = $1 OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL)") {
+		t.Fatalf("expected group + global default filter without personal categories, got: %s", catQuery.query)
 	}
-	if !strings.Contains(catQuery.query, "CASE WHEN categories.group_id IS NOT NULL THEN 0") {
+	if strings.Contains(catQuery.query, "categories.owner_user_id =") {
+		t.Fatalf("group query must not include personal categories owned by user: %s", catQuery.query)
+	}
+	if !strings.Contains(catQuery.query, "CASE WHEN categories.group_id IS NOT NULL THEN 0 ELSE 1 END ASC") {
 		t.Fatalf("expected group-first ordering in query: %s", catQuery.query)
 	}
 }
 
-func TestGetAllCategoriesWithoutGroupUsesExistsAndOrdersCustomFirst(t *testing.T) {
+func TestGetAllCategoriesWithoutGroupIncludesOwnGroupCategoriesOnly(t *testing.T) {
 	userID := uuid.New()
 	var records []catSQLRecord
 	gdb := openTestCategoryDB(t, &records, true)
@@ -245,8 +248,8 @@ func TestGetAllCategoriesWithoutGroupUsesExistsAndOrdersCustomFirst(t *testing.T
 	if !strings.Contains(q, "(categories.group_id IS NULL AND categories.owner_user_id = $1)") {
 		t.Fatalf("expected strict personal owner filter, got: %s", q)
 	}
-	if !strings.Contains(q, "EXISTS (SELECT 1 FROM group_members gm") {
-		t.Fatalf("expected EXISTS group_members check, got: %s", q)
+	if !strings.Contains(q, "(categories.group_id IS NOT NULL AND categories.owner_user_id = $2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = categories.group_id AND gm.user_id = $3 AND gm.is_active = true))") {
+		t.Fatalf("expected creator-scoped group category filter with active membership check, got: %s", q)
 	}
 	if !strings.Contains(q, "CASE WHEN categories.group_id IS NULL AND categories.owner_user_id IS NOT NULL THEN 0") {
 		t.Fatalf("expected personal-first ordering, got: %s", q)

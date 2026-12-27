@@ -16,10 +16,35 @@ import (
 
 type transactionHandler struct {
 	transactionService transactions.Service
+	userPeriodLookup   func(userID uuid.UUID) int
+	groupPeriodLookup  func(groupID uuid.UUID) int
 }
 
 func NewTransactionHandler(transactionService transactions.Service) *transactionHandler {
-	return &transactionHandler{transactionService}
+	return &transactionHandler{transactionService: transactionService}
+}
+
+func (h *transactionHandler) WithPeriodLookups(
+	userLookup func(userID uuid.UUID) int,
+	groupLookup func(groupID uuid.UUID) int,
+) *transactionHandler {
+	h.userPeriodLookup = userLookup
+	h.groupPeriodLookup = groupLookup
+	return h
+}
+
+func (h *transactionHandler) resolveUserStartDay(userID uuid.UUID) int {
+	if h.userPeriodLookup == nil {
+		return 1
+	}
+	return common.NormalizePeriodStartDay(h.userPeriodLookup(userID))
+}
+
+func (h *transactionHandler) resolveGroupStartDay(groupID uuid.UUID) int {
+	if h.groupPeriodLookup == nil {
+		return 1
+	}
+	return common.NormalizePeriodStartDay(h.groupPeriodLookup(groupID))
 }
 
 // CreateTransaction godoc
@@ -117,13 +142,13 @@ func (h *transactionHandler) CreateTransfer(c *gin.Context) {
 // @Failure 403 {object} ErrorResponse
 // @Router /transactions [get]
 func (h *transactionHandler) GetAllTransactions(c *gin.Context) {
-	startDate, endDate, err := parseDateRange(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
 	userID, ok := userIDFromContext(c)
 	if !ok {
+		return
+	}
+	startDate, endDate, periodInfo, err := parseDateRangeForPeriod(c, time.Now(), h.resolveUserStartDay(userID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	transactionList, err := h.transactionService.FindAll(userID, startDate, endDate)
@@ -135,7 +160,8 @@ func (h *transactionHandler) GetAllTransactions(c *gin.Context) {
 	}
 	tResponse := transactions.FormatTransactionResponses(transactionList)
 	c.JSON(http.StatusOK, gin.H{
-		"data": tResponse,
+		"period": periodInfo,
+		"data":   tResponse,
 	})
 }
 
@@ -190,13 +216,13 @@ func (h *transactionHandler) GetTransactionByID(c *gin.Context) {
 // @Failure 403 {object} ErrorResponse
 // @Router /transactions/account/{account_id} [get]
 func (h *transactionHandler) GetTransactionsByAccountID(c *gin.Context) {
-	startDate, endDate, err := parseDateRange(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
 	userID, ok := userIDFromContext(c)
 	if !ok {
+		return
+	}
+	startDate, endDate, periodInfo, err := parseDateRangeForPeriod(c, time.Now(), h.resolveUserStartDay(userID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	accountID, err := uuid.Parse(c.Param("account_id"))
@@ -211,7 +237,7 @@ func (h *transactionHandler) GetTransactionsByAccountID(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, transactions.ErrTransactionsNotFound) {
-			c.JSON(http.StatusOK, gin.H{"data": []transactions.TransactionResponse{}})
+			c.JSON(http.StatusOK, gin.H{"period": periodInfo, "data": []transactions.TransactionResponse{}})
 			return
 		}
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -221,6 +247,7 @@ func (h *transactionHandler) GetTransactionsByAccountID(c *gin.Context) {
 	}
 	tResponse := transactions.FormatTransactionResponses(transactionsData)
 	c.JSON(http.StatusOK, gin.H{
+		"period":  periodInfo,
 		"summary": transactions.BuildTransactionSummary(transactionsData),
 		"data":    tResponse,
 	})
@@ -293,8 +320,9 @@ func parseTransactionListQuery(c *gin.Context, allowUserFilters bool) (transacti
 	}, true
 }
 
-func writePaginatedTransactionsResponse(c *gin.Context, res transactions.PaginatedGroupTransactionsResult) {
+func writePaginatedTransactionsResponse(c *gin.Context, res transactions.PaginatedGroupTransactionsResult, period common.PeriodInfo) {
 	c.JSON(http.StatusOK, gin.H{
+		"period":     period,
 		"summary":    res.Summary,
 		"pagination": res.Pagination,
 		"data":       transactions.FormatTransactionResponses(res.Transactions),
@@ -302,11 +330,6 @@ func writePaginatedTransactionsResponse(c *gin.Context, res transactions.Paginat
 }
 
 func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
-	startDate, endDate, err := parseDateRange(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
 	userID, ok := userIDFromContext(c)
 	if !ok {
 		return
@@ -314,6 +337,11 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 	groupID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id tidak valid"})
+		return
+	}
+	startDate, endDate, periodInfo, err := parseDateRangeForPeriod(c, time.Now(), h.resolveGroupStartDay(groupID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -333,7 +361,7 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 			})
 			return
 		}
-		writePaginatedTransactionsResponse(c, res)
+		writePaginatedTransactionsResponse(c, res, periodInfo)
 		return
 	}
 
@@ -344,7 +372,7 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, transactions.ErrTransactionsNotFound) {
-			c.JSON(http.StatusOK, gin.H{"data": []transactions.TransactionResponse{}})
+			c.JSON(http.StatusOK, gin.H{"period": periodInfo, "data": []transactions.TransactionResponse{}})
 			return
 		}
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -354,6 +382,7 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 	}
 	tResponse := transactions.FormatTransactionResponses(transactionsData)
 	c.JSON(http.StatusOK, gin.H{
+		"period":  periodInfo,
 		"summary": transactions.BuildTransactionSummary(transactionsData),
 		"data":    tResponse,
 	})
@@ -371,11 +400,6 @@ func (h *transactionHandler) GetTransactionsByGroupID(c *gin.Context) {
 // @Router /transactions/user/{id} [get]
 func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 	requesterID, ok := userIDFromContext(c)
-	startDate, endDate, err := parseDateRange(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
 	if !ok {
 		return
 	}
@@ -386,6 +410,11 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 	}
 	if targetID != requesterID {
 		c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+		return
+	}
+	startDate, endDate, periodInfo, err := parseDateRangeForPeriod(c, time.Now(), h.resolveUserStartDay(requesterID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -401,7 +430,7 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 			})
 			return
 		}
-		writePaginatedTransactionsResponse(c, res)
+		writePaginatedTransactionsResponse(c, res, periodInfo)
 		return
 	}
 
@@ -409,6 +438,7 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, transactions.ErrTransactionsNotFound) {
 			c.JSON(http.StatusOK, gin.H{
+				"period":  periodInfo,
 				"summary": transactions.TransactionSummary{},
 				"data":    []transactions.TransactionResponse{},
 			})
@@ -421,6 +451,7 @@ func (h *transactionHandler) GetTransactionByUserID(c *gin.Context) {
 	}
 	tResponse := transactions.FormatTransactionResponses(transactionsData)
 	c.JSON(http.StatusOK, gin.H{
+		"period":  periodInfo,
 		"summary": transactions.BuildTransactionSummary(transactionsData),
 		"data":    tResponse,
 	})
@@ -513,17 +544,40 @@ func (h *transactionHandler) UpdateTransaction(c *gin.Context) {
 	})
 }
 
+func parsePeriodOffset(c *gin.Context) (int, error) {
+	raw := strings.TrimSpace(c.Query("period_offset"))
+	if raw == "" {
+		return 0, nil
+	}
+	offset, err := strconv.Atoi(raw)
+	if err != nil || offset < -120 || offset > 120 {
+		return 0, errors.New("period_offset tidak valid (gunakan angka -120 sampai 120)")
+	}
+	return offset, nil
+}
+
 func parseDateRange(c *gin.Context) (time.Time, time.Time, error) {
-	return parseDateRangeAt(c, time.Now())
+	start, end, _, err := parseDateRangeForPeriod(c, time.Now(), 1)
+	return start, end, err
 }
 
 func parseDateRangeAt(c *gin.Context, now time.Time) (time.Time, time.Time, error) {
+	start, end, _, err := parseDateRangeForPeriod(c, now, 1)
+	return start, end, err
+}
+
+func parseDateRangeForPeriod(c *gin.Context, now time.Time, startDay int) (time.Time, time.Time, common.PeriodInfo, error) {
 	loc := common.JakartaLocation()
-	startParam := c.Query("start_date")
-	endParam := c.Query("end_date")
+	day := common.NormalizePeriodStartDay(startDay)
+	startParam := strings.TrimSpace(c.Query("start_date"))
+	endParam := strings.TrimSpace(c.Query("end_date"))
 	if startParam == "" && endParam == "" {
-		start, end := common.MonthBoundsJakarta(now)
-		return start, end, nil
+		offset, err := parsePeriodOffset(c)
+		if err != nil {
+			return time.Time{}, time.Time{}, common.PeriodInfo{}, err
+		}
+		start, end := common.ShiftedPeriodBoundsJakarta(now, day, offset)
+		return start, end, common.BuildPeriodInfo(start, end, day), nil
 	}
 	if startParam == "" {
 		startParam = endParam
@@ -533,16 +587,16 @@ func parseDateRangeAt(c *gin.Context, now time.Time) (time.Time, time.Time, erro
 	}
 	startDate, err := time.ParseInLocation("2006-01-02", startParam, loc)
 	if err != nil {
-		return time.Time{}, time.Time{}, errors.New("start_date tidak valid, gunakan YYYY-MM-DD")
+		return time.Time{}, time.Time{}, common.PeriodInfo{}, errors.New("start_date tidak valid, gunakan YYYY-MM-DD")
 	}
 	endDate, err := time.ParseInLocation("2006-01-02", endParam, loc)
 	if err != nil {
-		return time.Time{}, time.Time{}, errors.New("end_date tidak valid, gunakan YYYY-MM-DD")
+		return time.Time{}, time.Time{}, common.PeriodInfo{}, errors.New("end_date tidak valid, gunakan YYYY-MM-DD")
 	}
 	if endDate.Before(startDate) {
-		return time.Time{}, time.Time{}, errors.New("end_date tidak boleh sebelum start_date")
+		return time.Time{}, time.Time{}, common.PeriodInfo{}, errors.New("end_date tidak boleh sebelum start_date")
 	}
 	start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, loc)
 	end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
-	return start, end, nil
+	return start, end, common.BuildPeriodInfo(start, end, day), nil
 }

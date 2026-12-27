@@ -27,7 +27,7 @@ func gmKey(g, u uuid.UUID) string { return g.String() + ":" + u.String() }
 func (r *memGroupRepo) Create(g Group) (Group, error)                  { return g, nil }
 func (r *memGroupRepo) FindByID(id uuid.UUID) (Group, error)           { return r.groups[id], nil }
 func (r *memGroupRepo) FindGroupByUserID(uuid.UUID) ([]Group, error)   { return nil, nil }
-func (r *memGroupRepo) Update(uuid.UUID, string, string) error         { return nil }
+func (r *memGroupRepo) Update(uuid.UUID, string, string, *int) error   { return nil }
 func (r *memGroupRepo) Delete(id uuid.UUID) error                      { r.deleted[id] = true; delete(r.groups, id); return nil }
 func (r *memGroupRepo) FindActiveMember(g, u uuid.UUID) (groupmembers.GroupMember, error) {
 	m, ok := r.members[gmKey(g, u)]

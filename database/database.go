@@ -73,7 +73,25 @@ func ConnectDB() {
 	if err := ensureNotificationSchema(db); err != nil {
 		log.Fatal("Gagal membuat schema notifikasi", err)
 	}
+	if err := ensurePeriodStartDayDefaults(db); err != nil {
+		log.Fatal("Gagal memastikan default tanggal mulai periode", err)
+	}
 	seedCategories(db)
+}
+
+func ensurePeriodStartDayDefaults(db *gorm.DB) error {
+	if err := db.Exec(`
+		UPDATE user_profiles
+		SET period_start_day = 1
+		WHERE period_start_day IS NULL OR period_start_day < 1 OR period_start_day > 31;
+	`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`
+		UPDATE groups
+		SET period_start_day = 1
+		WHERE period_start_day IS NULL OR period_start_day < 1 OR period_start_day > 31;
+	`).Error
 }
 
 func ensureInvitationUniqueIndex(db *gorm.DB) error {

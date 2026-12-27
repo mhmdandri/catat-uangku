@@ -53,11 +53,20 @@ func (s *service) Create(userID uuid.UUID, groupRequest GroupRequest) (Group, er
 		return Group{}, errors.New("nama dan tipe grup wajib diisi")
 	}
 
+	periodStartDay := 1
+	if groupRequest.PeriodStartDay != nil {
+		if err := common.ValidatePeriodStartDay(*groupRequest.PeriodStartDay); err != nil {
+			return Group{}, err
+		}
+		periodStartDay = *groupRequest.PeriodStartDay
+	}
+
 	var newGroup Group
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		group := Group{
-			Name: name,
-			Type: groupType,
+			Name:           name,
+			Type:           groupType,
+			PeriodStartDay: periodStartDay,
 		}
 		txRepo := NewRepository(tx)
 		createdGroup, err := txRepo.Create(group)
@@ -104,7 +113,12 @@ func (s *service) Update(userID, ID uuid.UUID, req GroupUpdateRequest) (Group, e
 	if name == "" || groupType == "" {
 		return Group{}, errors.New("nama dan tipe grup wajib diisi")
 	}
-	if err := s.repository.Update(ID, name, groupType); err != nil {
+	if req.PeriodStartDay != nil {
+		if err := common.ValidatePeriodStartDay(*req.PeriodStartDay); err != nil {
+			return Group{}, err
+		}
+	}
+	if err := s.repository.Update(ID, name, groupType, req.PeriodStartDay); err != nil {
 		return Group{}, err
 	}
 	return s.repository.FindByID(ID)

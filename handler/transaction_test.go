@@ -178,3 +178,35 @@ func TestGetTransactionByUserIDPagination(t *testing.T) {
 		t.Fatalf("expected 403 for cross-user query, got %d", otherRec.Code)
 	}
 }
+
+func TestParseDateRangeForPeriodSupportsCustomStartDayAndOffset(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	loc := common.JakartaLocation()
+	now := time.Date(2026, time.December, 27, 10, 0, 0, 0, loc)
+
+	cCur, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cCur.Request = httptest.NewRequest(http.MethodGet, "/transactions", nil)
+	start, end, info, err := parseDateRangeForPeriod(cCur, now, 26)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if start.Format("2006-01-02") != "2026-12-26" || end.Format("2006-01-02") != "2027-01-26" || info.EndDate != "2027-01-25" || info.StartDay != 26 {
+		t.Fatalf("unexpected current custom period: start=%s end=%s info=%+v", start, end, info)
+	}
+
+	cPrev, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cPrev.Request = httptest.NewRequest(http.MethodGet, "/transactions?period_offset=-1", nil)
+	pStart, pEnd, pInfo, err := parseDateRangeForPeriod(cPrev, now, 26)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pStart.Format("2006-01-02") != "2026-11-26" || pEnd.Format("2006-01-02") != "2026-12-26" || pInfo.Label != "26 Nov 2026 - 25 Des 2026" {
+		t.Fatalf("unexpected shifted custom period: start=%s end=%s info=%+v", pStart, pEnd, pInfo)
+	}
+
+	cBad, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cBad.Request = httptest.NewRequest(http.MethodGet, "/transactions?period_offset=abc", nil)
+	if _, _, _, err := parseDateRangeForPeriod(cBad, now, 26); err == nil {
+		t.Fatalf("expected error for invalid period_offset")
+	}
+}

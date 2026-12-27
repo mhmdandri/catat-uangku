@@ -21,35 +21,75 @@ const (
 	defaultCurrency    = "IDR"
 )
 
+type ReportQueryOptions struct {
+	StartDate    *time.Time
+	EndDate      *time.Time
+	Preset       string
+	PeriodOffset int
+	Months       int
+}
+
 type Service interface {
 	GetFinancialReport(userID uuid.UUID, startDate, endDate time.Time, months int) (FinancialReportResponse, error)
+	GetFinancialReportWithOptions(userID uuid.UUID, opts ReportQueryOptions) (FinancialReportResponse, error)
 }
 
 type service struct {
-	repo      Repository
-	groupRepo groups.Repository
+	repo             Repository
+	groupRepo        groups.Repository
+	userPeriodLookup func(userID uuid.UUID) int
+	nowFunc          func() time.Time
 }
 
 func NewService(repo Repository, groupRepo groups.Repository) *service {
 	return &service{
 		repo:      repo,
 		groupRepo: groupRepo,
+		nowFunc:   time.Now,
 	}
 }
 
-func (s *service) GetFinancialReport(userID uuid.UUID, startDate, endDate time.Time, months int) (FinancialReportResponse, error) {
-	months = clampMonths(months)
-	loc := common.JakartaLocation()
-	startInLoc := startDate.In(loc)
-	endInLoc := endDate.In(loc)
+func (s *service) WithUserPeriodLookup(fn func(userID uuid.UUID) int) *service {
+	s.userPeriodLookup = fn
+	return s
+}
 
-	// Anchor monthly trend to the month containing the inclusive end date.
-	inclusiveEnd := endInLoc.AddDate(0, 0, -1)
-	if inclusiveEnd.Before(startInLoc) {
-		inclusiveEnd = startInLoc
+func (s *service) resolveUserPeriodStartDay(userID uuid.UUID) int {
+	if s.userPeriodLookup == nil {
+		return 1
 	}
-	trendAnchorMonthStart, trendRangeEnd := common.MonthBoundsJakarta(inclusiveEnd)
-	trendRangeStart := trendAnchorMonthStart.AddDate(0, -(months - 1), 0)
+	return common.NormalizePeriodStartDay(s.userPeriodLookup(userID))
+}
+
+func (s *service) GetFinancialReport(userID uuid.UUID, startDate, endDate time.Time, months int) (FinancialReportResponse, error) {
+	return s.GetFinancialReportWithOptions(userID, ReportQueryOptions{
+		StartDate: &startDate,
+		EndDate:   &endDate,
+		Months:    months,
+	})
+}
+
+func (s *service) resolveScopeBounds(now time.Time, startDay int, opts ReportQueryOptions) (time.Time, time.Time, error) {
+	loc := common.JakartaLocation()
+	if opts.StartDate != nil && opts.EndDate != nil {
+		return opts.StartDate.In(loc), opts.EndDate.In(loc), nil
+	}
+	return common.PresetPeriodBoundsJakarta(now, startDay, opts.Preset, opts.PeriodOffset)
+}
+
+func (s *service) GetFinancialReportWithOptions(userID uuid.UUID, opts ReportQueryOptions) (FinancialReportResponse, error) {
+	months := clampMonths(opts.Months)
+	nowFn := s.nowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	personalStartDay := s.resolveUserPeriodStartDay(userID)
+
+	personalStart, personalEnd, err := s.resolveScopeBounds(now, personalStartDay, opts)
+	if err != nil {
+		return FinancialReportResponse{}, err
+	}
 
 	userGroups, err := s.groupRepo.FindGroupByUserID(userID)
 	if err != nil {
@@ -80,25 +120,35 @@ func (s *service) GetFinancialReport(userID uuid.UUID, startDate, endDate time.T
 	includePersonal := !availability.HasGroups || availability.HasPersonalTransactions || !availability.HasGroupTransactions
 
 	resp := FinancialReportResponse{
-		Period:       buildReportPeriod(startInLoc, inclusiveEnd),
+		Period:       buildReportPeriodFromBounds(personalStart, personalEnd, personalStartDay),
 		Availability: availability,
 		Groups:       make([]GroupReport, 0, len(userGroups)),
 	}
 
 	if includePersonal {
-		personalReport, err := s.buildPersonalReport(userID, startInLoc, endInLoc, trendAnchorMonthStart, trendRangeStart, trendRangeEnd, months)
+		personalReport, err := s.buildPersonalReport(userID, personalStart, personalEnd, personalStartDay, months)
 		if err != nil {
 			return FinancialReportResponse{}, err
 		}
 		resp.Personal = &personalReport
+		resp.Period = personalReport.Period
 	}
 
 	for _, g := range userGroups {
-		groupReport, err := s.buildGroupReport(userID, g, startInLoc, endInLoc, trendAnchorMonthStart, trendRangeStart, trendRangeEnd, months)
+		groupStartDay := common.NormalizePeriodStartDay(g.PeriodStartDay)
+		groupStart, groupEnd, err := s.resolveScopeBounds(now, groupStartDay, opts)
+		if err != nil {
+			return FinancialReportResponse{}, err
+		}
+		groupReport, err := s.buildGroupReport(userID, g, groupStart, groupEnd, groupStartDay, months)
 		if err != nil {
 			return FinancialReportResponse{}, err
 		}
 		resp.Groups = append(resp.Groups, groupReport)
+	}
+
+	if resp.Personal == nil && len(resp.Groups) > 0 {
+		resp.Period = resp.Groups[0].Period
 	}
 
 	return resp, nil
@@ -107,9 +157,17 @@ func (s *service) GetFinancialReport(userID uuid.UUID, startDate, endDate time.T
 func (s *service) buildPersonalReport(
 	userID uuid.UUID,
 	startDate, endDate time.Time,
-	trendAnchorMonthStart, trendRangeStart, trendRangeEnd time.Time,
+	startDay int,
 	months int,
 ) (PersonalReport, error) {
+	inclusiveEnd := endDate.AddDate(0, 0, -1)
+	if inclusiveEnd.Before(startDate) {
+		inclusiveEnd = startDate
+	}
+	trendWindows := common.BuildPeriodSeriesJakarta(inclusiveEnd, startDay, months)
+	trendRangeStart := trendWindows[0].Start
+	trendRangeEnd := trendWindows[len(trendWindows)-1].EndExclusive
+
 	accs, err := s.repo.GetPersonalAccounts(userID)
 	if err != nil {
 		return PersonalReport{}, err
@@ -134,8 +192,9 @@ func (s *service) buildPersonalReport(
 	}
 
 	return PersonalReport{
+		Period:            buildReportPeriodFromBounds(startDate, endDate, startDay),
 		Summary:           summary,
-		MonthlyTrend:      buildMonthlyTrend(trendAnchorMonthStart, months, metrics),
+		MonthlyTrend:      buildMonthlyTrendByWindows(trendWindows, metrics),
 		ExpenseByCategory: expenseCats,
 		IncomeByCategory:  incomeCats,
 		Accounts:          accountItems,
@@ -147,9 +206,17 @@ func (s *service) buildGroupReport(
 	userID uuid.UUID,
 	g groups.Group,
 	startDate, endDate time.Time,
-	trendAnchorMonthStart, trendRangeStart, trendRangeEnd time.Time,
+	startDay int,
 	months int,
 ) (GroupReport, error) {
+	inclusiveEnd := endDate.AddDate(0, 0, -1)
+	if inclusiveEnd.Before(startDate) {
+		inclusiveEnd = startDate
+	}
+	trendWindows := common.BuildPeriodSeriesJakarta(inclusiveEnd, startDay, months)
+	trendRangeStart := trendWindows[0].Start
+	trendRangeEnd := trendWindows[len(trendWindows)-1].EndExclusive
+
 	accs, err := s.repo.GetGroupAccounts(g.ID)
 	if err != nil {
 		return GroupReport{}, err
@@ -187,8 +254,9 @@ func (s *service) buildGroupReport(
 		GroupType:         g.Type,
 		Role:              myRole,
 		MemberCount:       len(g.GroupMembers),
+		Period:            buildReportPeriodFromBounds(startDate, endDate, startDay),
 		Summary:           summary,
-		MonthlyTrend:      buildMonthlyTrend(trendAnchorMonthStart, months, metrics),
+		MonthlyTrend:      buildMonthlyTrendByWindows(trendWindows, metrics),
 		ExpenseByCategory: expenseCats,
 		IncomeByCategory:  incomeCats,
 		Accounts:          accountItems,
@@ -404,6 +472,51 @@ func buildMemberBreakdown(g groups.Group, txs []transactions.Transactions) []Mem
 		return list[i].Name < list[j].Name
 	})
 	return list
+}
+
+func buildMonthlyTrendByWindows(windows []common.PeriodWindow, rows []TrendMetricRow) []MonthlyTrendPoint {
+	points := make([]MonthlyTrendPoint, len(windows))
+	for i, w := range windows {
+		points[i] = MonthlyTrendPoint{
+			Year:      w.Year,
+			Month:     w.Month,
+			Label:     w.Label,
+			StartDate: w.Start.Format("2006-01-02"),
+			EndDate:   w.InclusiveEnd.Format("2006-01-02"),
+		}
+	}
+	if len(windows) == 0 {
+		return points
+	}
+	loc := windows[0].Start.Location()
+	for _, row := range rows {
+		d := row.Date.In(loc)
+		for i, w := range windows {
+			if !d.Before(w.Start) && d.Before(w.EndExclusive) {
+				switch row.Type {
+				case "income":
+					points[i].Income += math.Abs(row.TotalAmount)
+				case "expense":
+					points[i].Expense += math.Abs(row.TotalAmount)
+				}
+				break
+			}
+		}
+	}
+	for i := range points {
+		points[i].Net = points[i].Income - points[i].Expense
+	}
+	return points
+}
+
+func buildReportPeriodFromBounds(start, endExclusive time.Time, startDay int) ReportPeriod {
+	info := common.BuildPeriodInfo(start, endExclusive, startDay)
+	return ReportPeriod{
+		StartDate: info.StartDate,
+		EndDate:   info.EndDate,
+		Label:     info.Label,
+		StartDay:  info.StartDay,
+	}
 }
 
 func buildMonthlyTrend(anchorMonthStart time.Time, months int, rows []TrendMetricRow) []MonthlyTrendPoint {

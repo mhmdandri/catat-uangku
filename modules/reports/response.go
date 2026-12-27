@@ -6,6 +6,7 @@ type ReportPeriod struct {
 	StartDate string `json:"start_date"`
 	EndDate   string `json:"end_date"`
 	Label     string `json:"label"`
+	StartDay  int    `json:"start_day"`
 }
 
 type ReportAvailability struct {
@@ -58,15 +59,18 @@ type MemberBreakdownItem struct {
 }
 
 type MonthlyTrendPoint struct {
-	Year    int     `json:"year"`
-	Month   int     `json:"month"`
-	Label   string  `json:"label"`
-	Income  float64 `json:"income"`
-	Expense float64 `json:"expense"`
-	Net     float64 `json:"net"`
+	Year      int     `json:"year"`
+	Month     int     `json:"month"`
+	Label     string  `json:"label"`
+	StartDate string  `json:"start_date,omitempty"`
+	EndDate   string  `json:"end_date,omitempty"`
+	Income    float64 `json:"income"`
+	Expense   float64 `json:"expense"`
+	Net       float64 `json:"net"`
 }
 
 type PersonalReport struct {
+	Period            ReportPeriod                       `json:"period"`
 	Summary           ReportSummary                      `json:"summary"`
 	MonthlyTrend      []MonthlyTrendPoint                `json:"monthly_trend"`
 	ExpenseByCategory []CategoryBreakdownItem            `json:"expense_by_category"`
@@ -81,6 +85,7 @@ type GroupReport struct {
 	GroupType         string                             `json:"group_type"`
 	Role              string                             `json:"role"`
 	MemberCount       int                                `json:"member_count"`
+	Period            ReportPeriod                       `json:"period"`
 	Summary           ReportSummary                      `json:"summary"`
 	MonthlyTrend      []MonthlyTrendPoint                `json:"monthly_trend"`
 	ExpenseByCategory []CategoryBreakdownItem            `json:"expense_by_category"`

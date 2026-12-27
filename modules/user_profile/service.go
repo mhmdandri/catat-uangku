@@ -1,6 +1,7 @@
 package userprofile
 
 import (
+	"catatan-keuangan/modules/common"
 	"errors"
 	"fmt"
 	"strings"
@@ -42,6 +43,7 @@ func (s *service) Create(profile UserProfile) (UserProfile, error) {
 	if strings.TrimSpace(profile.FirstName) == "" {
 		profile.FirstName = "Pengguna"
 	}
+	profile.PeriodStartDay = common.NormalizePeriodStartDay(profile.PeriodStartDay)
 	profile, err := s.repository.Create(profile)
 	if err != nil {
 		return UserProfile{}, fmt.Errorf("gagal membuat profil user: %w", err)
@@ -144,6 +146,14 @@ func (s *service) Update(userID uuid.UUID, req UpdateProfileRequest) (UserProfil
 		} else {
 			profile.AvatarURL = &avatar
 		}
+	}
+	if req.PeriodStartDay != nil {
+		if err := common.ValidatePeriodStartDay(*req.PeriodStartDay); err != nil {
+			return UserProfile{}, err
+		}
+		profile.PeriodStartDay = *req.PeriodStartDay
+	} else {
+		profile.PeriodStartDay = common.NormalizePeriodStartDay(profile.PeriodStartDay)
 	}
 	updated, err := s.repository.Update(profile)
 	if err != nil {

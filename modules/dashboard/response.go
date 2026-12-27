@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/transactions"
 )
 
@@ -13,11 +14,13 @@ type CurrentMonthSummary struct {
 }
 
 type MonthlyCashflowPoint struct {
-	Year    int     `json:"year"`
-	Month   int     `json:"month"`
-	Label   string  `json:"label"`
-	Income  float64 `json:"income"`
-	Expense float64 `json:"expense"`
+	Year      int     `json:"year"`
+	Month     int     `json:"month"`
+	Label     string  `json:"label"`
+	StartDate string  `json:"start_date,omitempty"`
+	EndDate   string  `json:"end_date,omitempty"`
+	Income    float64 `json:"income"`
+	Expense   float64 `json:"expense"`
 }
 
 type CategoryExpensePoint struct {
@@ -29,6 +32,7 @@ type CategoryExpensePoint struct {
 }
 
 type DashboardSummaryResponse struct {
+	Period             common.PeriodInfo                  `json:"period"`
 	AccountsSummary    []accounts.AccountSummaryResponse  `json:"accounts_summary"`
 	Accounts           []accounts.AccountListItemResponse `json:"accounts"`
 	CurrentMonth       CurrentMonthSummary                `json:"current_month"`

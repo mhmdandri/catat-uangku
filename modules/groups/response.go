@@ -1,16 +1,18 @@
 package groups
 
 import (
+	"catatan-keuangan/modules/common"
 	groupmembers "catatan-keuangan/modules/group_members"
 
 	"github.com/google/uuid"
 )
 
 type GroupResponse struct {
-	ID      uuid.UUID                          `json:"id"`
-	Name    string                             `json:"name"`
-	Type    string                             `json:"type"`
-	Members []groupmembers.GroupMemberResponse `json:"members,omitempty"`
+	ID             uuid.UUID                          `json:"id"`
+	Name           string                             `json:"name"`
+	Type           string                             `json:"type"`
+	PeriodStartDay int                                `json:"period_start_day"`
+	Members        []groupmembers.GroupMemberResponse `json:"members,omitempty"`
 }
 
 type GroupSummaryResponse struct {
@@ -21,10 +23,11 @@ type GroupSummaryResponse struct {
 
 func FormatGroupResponse(group Group) GroupResponse {
 	return GroupResponse{
-		ID:      group.ID,
-		Name:    group.Name,
-		Type:    group.Type,
-		Members: groupmembers.FormatGroupMemberResponses(group.GroupMembers),
+		ID:             group.ID,
+		Name:           group.Name,
+		Type:           group.Type,
+		PeriodStartDay: common.NormalizePeriodStartDay(group.PeriodStartDay),
+		Members:        groupmembers.FormatGroupMemberResponses(group.GroupMembers),
 	}
 }
 

@@ -61,11 +61,11 @@ func (s *service) GetAllCategories(userID uuid.UUID, groupID *uuid.UUID) ([]Cate
 		err := s.db.
 			Model(&Category{}).
 			Where(
-				"categories.group_id = ? OR (categories.group_id IS NULL AND categories.owner_user_id = ?) OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL)",
-				*groupID, userID,
+				"categories.group_id = ? OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL)",
+				*groupID,
 			).
-			Order("CASE WHEN categories.group_id IS NOT NULL THEN 0 WHEN categories.owner_user_id IS NOT NULL THEN 1 ELSE 2 END ASC").
-			Order("CASE WHEN categories.group_id IS NOT NULL OR categories.owner_user_id IS NOT NULL THEN categories.created_at END DESC NULLS LAST").
+			Order("CASE WHEN categories.group_id IS NOT NULL THEN 0 ELSE 1 END ASC").
+			Order("CASE WHEN categories.group_id IS NOT NULL THEN categories.created_at END DESC NULLS LAST").
 			Order("categories.created_at ASC").
 			Find(&categories).Error
 		return categories, err
@@ -74,8 +74,8 @@ func (s *service) GetAllCategories(userID uuid.UUID, groupID *uuid.UUID) ([]Cate
 	err := s.db.
 		Model(&Category{}).
 		Where(
-			"(categories.group_id IS NULL AND categories.owner_user_id = ?) OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL) OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = categories.group_id AND gm.user_id = ? AND gm.is_active = true)",
-			userID, userID,
+			"(categories.group_id IS NULL AND categories.owner_user_id = ?) OR (categories.group_id IS NULL AND categories.owner_user_id IS NULL) OR (categories.group_id IS NOT NULL AND categories.owner_user_id = ? AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = categories.group_id AND gm.user_id = ? AND gm.is_active = true))",
+			userID, userID, userID,
 		).
 		Order("CASE WHEN categories.group_id IS NULL AND categories.owner_user_id IS NOT NULL THEN 0 WHEN categories.group_id IS NOT NULL THEN 1 ELSE 2 END ASC").
 		Order("CASE WHEN categories.group_id IS NOT NULL OR categories.owner_user_id IS NOT NULL THEN categories.created_at END DESC NULLS LAST").
