@@ -20,6 +20,7 @@ type UserProfile struct {
 	IsVerified     bool       `gorm:"default:false" json:"is_verified"`
 	AvatarURL      *string    `gorm:"type:varchar(255)" json:"avatar_url,omitempty"`
 	PeriodStartDay int        `gorm:"not null;default:1" json:"period_start_day"`
+	BuddyConfig    *string    `gorm:"type:text" json:"buddy_config,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }

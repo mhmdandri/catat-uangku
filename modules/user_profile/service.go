@@ -155,6 +155,17 @@ func (s *service) Update(userID uuid.UUID, req UpdateProfileRequest) (UserProfil
 	} else {
 		profile.PeriodStartDay = common.NormalizePeriodStartDay(profile.PeriodStartDay)
 	}
+	if req.BuddyConfig != nil {
+		cfg := strings.TrimSpace(*req.BuddyConfig)
+		if len(cfg) > 2048 {
+			return UserProfile{}, errors.New("konfigurasi buddy terlalu besar")
+		}
+		if cfg == "" {
+			profile.BuddyConfig = nil
+		} else {
+			profile.BuddyConfig = &cfg
+		}
+	}
 	updated, err := s.repository.Update(profile)
 	if err != nil {
 		return UserProfile{}, fmt.Errorf("gagal memperbarui profil user: %w", err)

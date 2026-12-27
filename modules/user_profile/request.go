@@ -12,4 +12,5 @@ type UpdateProfileRequest struct {
 	Age            *int       `json:"age"`
 	AvatarURL      *string    `json:"avatar_url"`
 	PeriodStartDay *int       `json:"period_start_day"`
+	BuddyConfig    *string    `json:"buddy_config"`
 }

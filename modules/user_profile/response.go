@@ -21,6 +21,7 @@ type UserProfileResponse struct {
 	IsVerified     bool       `json:"is_verified"`
 	AvatarURL      *string    `json:"avatar_url,omitempty"`
 	PeriodStartDay int        `json:"period_start_day"`
+	BuddyConfig    *string    `json:"buddy_config,omitempty"`
 }
 
 func FormatUserProfileResponse(profile UserProfile) UserProfileResponse {
@@ -38,5 +39,6 @@ func FormatUserProfileResponse(profile UserProfile) UserProfileResponse {
 		IsVerified:     profile.IsVerified,
 		AvatarURL:      profile.AvatarURL,
 		PeriodStartDay: common.NormalizePeriodStartDay(profile.PeriodStartDay),
+		BuddyConfig:    profile.BuddyConfig,
 	}
 }
