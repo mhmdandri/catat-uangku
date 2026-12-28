@@ -1,0 +1,738 @@
+package assistant
+
+import (
+	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/categories"
+	"catatan-keuangan/modules/dashboard"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+func AssistantToolDefinitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "get_financial_summary",
+				Description: "Mengambil ringkasan pemasukan, pengeluaran, arus kas bersih, serta saldo per mata uang milik pengguna.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"months": map[string]any{
+							"type":        "integer",
+							"description": "Jumlah bulan riwayat arus kas (1 sampai 12, default 1).",
+							"minimum":     1,
+							"maximum":     12,
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "get_category_breakdown",
+				Description: "Mengambil total nominal dan jumlah transaksi per kategori pada rentang tanggal tertentu.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"start_date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal awal format YYYY-MM-DD (opsional).",
+						},
+						"end_date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal akhir format YYYY-MM-DD (opsional).",
+						},
+						"type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"income", "expense"},
+							"description": "Filter tipe transaksi (income atau expense).",
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "search_transactions",
+				Description: "Mencari transaksi milik pengguna berdasarkan kata kunci pada judul atau deskripsi, kategori, rekening, tipe, atau rentang tanggal.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{
+							"type":        "string",
+							"description": "Kata kunci untuk dicocokkan pada judul atau deskripsi transaksi.",
+						},
+						"category_id": map[string]any{
+							"type":        "string",
+							"description": "UUID kategori (opsional).",
+						},
+						"account_id": map[string]any{
+							"type":        "string",
+							"description": "UUID rekening (opsional).",
+						},
+						"type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"income", "expense"},
+							"description": "Tipe transaksi (income atau expense).",
+						},
+						"start_date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal awal format YYYY-MM-DD (opsional).",
+						},
+						"end_date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal akhir format YYYY-MM-DD (opsional).",
+						},
+						"limit": map[string]any{
+							"type":        "integer",
+							"description": "Jumlah maksimal hasil (default 10, maksimal 30).",
+							"minimum":     1,
+							"maximum":     30,
+						},
+						"include_transfers": map[string]any{
+							"type":        "boolean",
+							"description": "Sertakan transaksi transfer antar rekening (default true).",
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "list_accounts",
+				Description: "Mengambil daftar rekening milik pengguna beserta saldo saat ini.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "list_categories",
+				Description: "Mengambil daftar kategori pribadi milik pengguna.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"income", "expense"},
+							"description": "Filter tipe kategori (income atau expense).",
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "propose_transaction",
+				Description: "Menyiapkan draf transaksi baru untuk ditampilkan sebagai kartu konfirmasi (Approval Card). Tidak menyimpan langsung ke database.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tx_type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"income", "expense"},
+							"description": "Tipe transaksi.",
+						},
+						"title": map[string]any{
+							"type":        "string",
+							"description": "Judul singkat transaksi.",
+						},
+						"amount": map[string]any{
+							"type":        "number",
+							"description": "Nominal transaksi (harus lebih besar dari 0).",
+						},
+						"category_id": map[string]any{
+							"type":        "string",
+							"description": "UUID kategori milik pengguna dari list_categories (opsional).",
+						},
+						"account_id": map[string]any{
+							"type":        []string{"string", "null"},
+							"description": "UUID rekening milik pengguna jika disebutkan jelas, atau null jika belum disebut.",
+						},
+						"description": map[string]any{
+							"type":        "string",
+							"description": "Keterangan tambahan seperti lokasi atau catatan keperluan (opsional).",
+						},
+						"date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal transaksi format YYYY-MM-DD (default hari ini).",
+						},
+					},
+					"required": []string{"tx_type", "title", "amount"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
+				Name:        "propose_transfer",
+				Description: "Menyiapkan draf transfer antar rekening milik pengguna untuk ditampilkan sebagai kartu konfirmasi (Approval Card). Tidak menyimpan langsung ke database.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"from_account_id": map[string]any{
+							"type":        []string{"string", "null"},
+							"description": "UUID rekening asal dari list_accounts jika disebutkan jelas, atau null jika belum disebut.",
+						},
+						"to_account_id": map[string]any{
+							"type":        []string{"string", "null"},
+							"description": "UUID rekening tujuan dari list_accounts jika disebutkan jelas, atau null jika belum disebut.",
+						},
+						"title": map[string]any{
+							"type":        "string",
+							"description": "Judul singkat transfer (contoh Topup GoPay atau Transfer Tabungan).",
+						},
+						"amount": map[string]any{
+							"type":        "number",
+							"description": "Nominal transfer (harus lebih besar dari 0).",
+						},
+						"description": map[string]any{
+							"type":        "string",
+							"description": "Catatan tambahan transfer (opsional).",
+						},
+						"date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal transfer format YYYY-MM-DD (default hari ini).",
+						},
+					},
+					"required": []string{"title", "amount"},
+				},
+			},
+		},
+	}
+}
+
+type ToolExecutor interface {
+	InitialSnapshot(ctx context.Context, userID uuid.UUID) map[string]any
+	Execute(ctx context.Context, userID uuid.UUID, call ToolCall) (resultJSON string, draft *TransactionDraftAction, err error)
+}
+
+type DBToolExecutor struct {
+	db               *gorm.DB
+	dashboardService dashboard.Service
+	accountRepo      accounts.Repository
+}
+
+func NewDBToolExecutor(db *gorm.DB, dashboardService dashboard.Service, accountRepo accounts.Repository) *DBToolExecutor {
+	return &DBToolExecutor{
+		db:               db,
+		dashboardService: dashboardService,
+		accountRepo:      accountRepo,
+	}
+}
+
+func (e *DBToolExecutor) InitialSnapshot(ctx context.Context, userID uuid.UUID) map[string]any {
+	snapshot := map[string]any{}
+
+	var userName string
+	err := e.db.WithContext(ctx).
+		Table("users").
+		Select("COALESCE(name, '')").
+		Where("id = ?", userID).
+		Scan(&userName).Error
+	if err == nil {
+		if displayName := strings.TrimSpace(userName); displayName != "" {
+			snapshot["user_name"] = displayName
+		}
+	}
+
+	if summary, err := e.dashboardService.GetSummary(userID, 1); err == nil {
+		snapshot["period"] = summary.Period
+		snapshot["accounts_summary"] = summary.AccountsSummary
+		snapshot["current_month"] = summary.CurrentMonth
+		snapshot["account_count"] = len(summary.Accounts)
+	}
+
+	return snapshot
+}
+
+func (e *DBToolExecutor) Execute(ctx context.Context, userID uuid.UUID, call ToolCall) (string, *TransactionDraftAction, error) {
+	toolCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	switch call.Function.Name {
+	case "get_financial_summary":
+		res, err := e.getFinancialSummary(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), nil, err
+	case "get_category_breakdown":
+		res, err := e.getCategoryBreakdown(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), nil, err
+	case "search_transactions":
+		res, err := e.searchTransactions(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), nil, err
+	case "list_accounts":
+		res, err := e.listAccounts(toolCtx, userID)
+		return mustJSON(res), nil, err
+	case "list_categories":
+		res, err := e.listCategories(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), nil, err
+	case "propose_transaction":
+		draft, res := e.proposeTransaction(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), draft, nil
+	case "propose_transfer":
+		draft, res := e.proposeTransfer(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), draft, nil
+	default:
+		return mustJSON(map[string]any{
+			"error": fmt.Sprintf("tool %s tidak tersedia", call.Function.Name),
+		}), nil, nil
+	}
+}
+
+func (e *DBToolExecutor) getFinancialSummary(_ context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
+	var args struct {
+		Months int `json:"months"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	if args.Months <= 0 {
+		args.Months = 1
+	}
+	if args.Months > 12 {
+		args.Months = 12
+	}
+
+	summary, err := e.dashboardService.GetSummary(userID, args.Months)
+	if err != nil {
+		return map[string]any{"error": "gagal mengambil ringkasan keuangan"}, nil
+	}
+
+	ratios := computeFinancialRatios(summary)
+
+	return map[string]any{
+		"period":              summary.Period,
+		"accounts_summary":    summary.AccountsSummary,
+		"current_month":       summary.CurrentMonth,
+		"monthly_cashflow":    summary.MonthlyCashflow,
+		"expense_by_category": summary.ExpenseByCategory,
+		"ratios":              ratios,
+	}, nil
+}
+
+func computeFinancialRatios(summary dashboard.DashboardSummaryResponse) map[string]any {
+	income := summary.CurrentMonth.TotalIncome
+	expense := summary.CurrentMonth.TotalExpense
+
+	var expenseRatioPct any = nil
+	var savingsRatePct any = nil
+	if income > 0 {
+		expenseRatioPct = roundOneDecimal((expense / income) * 100)
+		savingsRatePct = roundOneDecimal(((income - expense) / income) * 100)
+	}
+
+	var totalExpenseMonths float64
+	var activeMonths int
+	for _, m := range summary.MonthlyCashflow {
+		if m.Expense > 0 {
+			totalExpenseMonths += m.Expense
+			activeMonths++
+		}
+	}
+	avgMonthlyExpense := expense
+	if activeMonths > 0 {
+		avgMonthlyExpense = roundOneDecimal(totalExpenseMonths / float64(activeMonths))
+	}
+
+	var idrBalance float64
+	for _, s := range summary.AccountsSummary {
+		if s.Currency == "IDR" {
+			idrBalance = s.TotalBalance
+			break
+		}
+	}
+	if idrBalance == 0 && len(summary.AccountsSummary) > 0 {
+		idrBalance = summary.AccountsSummary[0].TotalBalance
+	}
+
+	var emergencyFundMonths any = nil
+	if avgMonthlyExpense > 0 {
+		emergencyFundMonths = roundOneDecimal(idrBalance / avgMonthlyExpense)
+	}
+
+	return map[string]any{
+		"expense_ratio_pct":     expenseRatioPct,
+		"savings_rate_pct":      savingsRatePct,
+		"avg_monthly_expense":   avgMonthlyExpense,
+		"emergency_fund_months": emergencyFundMonths,
+	}
+}
+
+func roundOneDecimal(v float64) float64 {
+	return float64(int(v*10+0.5)) / 10
+}
+
+func (e *DBToolExecutor) getCategoryBreakdown(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
+	var args struct {
+		StartDate string `json:"start_date"`
+		EndDate   string `json:"end_date"`
+		Type      string `json:"type"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+
+	txType := strings.ToLower(strings.TrimSpace(args.Type))
+	if txType != "income" && txType != "expense" {
+		txType = "expense"
+	}
+
+	query := e.db.WithContext(ctx).
+		Table("transactions t").
+		Select("c.id AS category_id, c.name AS category_name, COALESCE(SUM(t.total_amount), 0) AS total, COUNT(t.id) AS count").
+		Joins("JOIN categories c ON c.id = t.category_id").
+		Where("t.created_by_user_id = ? AND t.scope = ? AND t.is_transfer = false AND t.type = ?", userID, "personal", txType)
+
+	if start, ok := parseISODate(args.StartDate); ok {
+		query = query.Where("t.date >= ?", start)
+	}
+	if end, ok := parseISODate(args.EndDate); ok {
+		query = query.Where("t.date < ?", end.AddDate(0, 0, 1))
+	}
+
+	type row struct {
+		CategoryID   string  `json:"category_id"`
+		CategoryName string  `json:"category_name"`
+		Total        float64 `json:"total"`
+		Count        int64   `json:"count"`
+		Percent      float64 `json:"percent"`
+	}
+	var rows []row
+	if err := query.Group("c.id, c.name").Order("total DESC").Scan(&rows).Error; err != nil {
+		return map[string]any{"error": "gagal mengambil rincian kategori"}, nil
+	}
+
+	var grandTotal float64
+	for _, r := range rows {
+		grandTotal += r.Total
+	}
+	if grandTotal > 0 {
+		for i := range rows {
+			rows[i].Percent = float64(int((rows[i].Total/grandTotal)*1000+0.5)) / 10
+		}
+	}
+
+	return map[string]any{
+		"type":        txType,
+		"grand_total": grandTotal,
+		"items":       rows,
+	}, nil
+}
+
+func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
+	var args struct {
+		Query            string `json:"query"`
+		CategoryID       string `json:"category_id"`
+		AccountID        string `json:"account_id"`
+		Type             string `json:"type"`
+		StartDate        string `json:"start_date"`
+		EndDate          string `json:"end_date"`
+		Limit            int    `json:"limit"`
+		IncludeTransfers *bool  `json:"include_transfers"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+
+	includeTransfers := true
+	if args.IncludeTransfers != nil {
+		includeTransfers = *args.IncludeTransfers
+	}
+
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 30 {
+		limit = 30
+	}
+
+	q := e.db.WithContext(ctx).
+		Table("transactions t").
+		Select(`t.id, t.date, t.type, t.title, COALESCE(t.description, '') AS description, t.total_amount AS amount, t.is_transfer,
+			c.name AS category,
+			COALESCE((SELECT a.name FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = t.id LIMIT 1), '') AS account`).
+		Joins("LEFT JOIN categories c ON c.id = t.category_id").
+		Where("t.created_by_user_id = ? AND t.scope = ?", userID, "personal")
+
+	if !includeTransfers {
+		q = q.Where("t.is_transfer = false")
+	}
+
+	if kw := strings.TrimSpace(args.Query); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("(t.title ILIKE ? OR COALESCE(t.description, '') ILIKE ? OR COALESCE(c.name, '') ILIKE ?)", like, like, like)
+	}
+	if cid, err := uuid.Parse(strings.TrimSpace(args.CategoryID)); err == nil {
+		q = q.Where("t.category_id = ?", cid)
+	}
+	if aid, err := uuid.Parse(strings.TrimSpace(args.AccountID)); err == nil {
+		q = q.Where("EXISTS (SELECT 1 FROM transaction_lines tl WHERE tl.transaction_id = t.id AND tl.account_id = ?)", aid)
+	}
+	if txType := strings.ToLower(strings.TrimSpace(args.Type)); txType == "income" || txType == "expense" {
+		q = q.Where("t.type = ?", txType)
+	}
+	if start, ok := parseISODate(args.StartDate); ok {
+		q = q.Where("t.date >= ?", start)
+	}
+	if end, ok := parseISODate(args.EndDate); ok {
+		q = q.Where("t.date < ?", end.AddDate(0, 0, 1))
+	}
+
+	type txRow struct {
+		ID          string    `json:"id"`
+		Date        time.Time `json:"date"`
+		Type        string    `json:"type"`
+		Title       string    `json:"title"`
+		Description string    `json:"description"`
+		Amount      float64   `json:"amount"`
+		IsTransfer  bool      `json:"is_transfer"`
+		Category    string    `json:"category"`
+		Account     string    `json:"account"`
+	}
+	var rows []txRow
+	if err := q.Order("t.date DESC, t.created_at DESC").Limit(limit).Scan(&rows).Error; err != nil {
+		return map[string]any{"error": "gagal mencari transaksi"}, nil
+	}
+
+	items := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, map[string]any{
+			"id":          r.ID,
+			"date":        r.Date.Format("2006-01-02"),
+			"type":        r.Type,
+			"title":       r.Title,
+			"description": r.Description,
+			"amount":      r.Amount,
+			"is_transfer": r.IsTransfer,
+			"category":    r.Category,
+			"account":     r.Account,
+		})
+	}
+
+	return map[string]any{
+		"count": len(items),
+		"items": items,
+	}, nil
+}
+
+func (e *DBToolExecutor) listAccounts(_ context.Context, userID uuid.UUID) (map[string]any, error) {
+	accs, err := e.accountRepo.FindByUserID(userID)
+	if err != nil {
+		return map[string]any{"error": "gagal mengambil daftar rekening"}, nil
+	}
+	items := make([]map[string]any, 0, len(accs))
+	for _, a := range accs {
+		if !a.IsActive {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id":       a.ID.String(),
+			"name":     a.Name,
+			"type":     a.Type,
+			"currency": a.Currency,
+			"balance":  a.Balance,
+		})
+	}
+	return map[string]any{"accounts": items}, nil
+}
+
+func (e *DBToolExecutor) listCategories(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
+	var args struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+
+	q := e.db.WithContext(ctx).
+		Model(&categories.Category{}).
+		Where("group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", userID)
+
+	if txType := strings.ToLower(strings.TrimSpace(args.Type)); txType == "income" || txType == "expense" {
+		q = q.Where("type = ?", txType)
+	}
+
+	var cats []categories.Category
+	if err := q.Order("name ASC").Find(&cats).Error; err != nil {
+		return map[string]any{"error": "gagal mengambil daftar kategori"}, nil
+	}
+	items := make([]map[string]any, 0, len(cats))
+	for _, c := range cats {
+		items = append(items, map[string]any{
+			"id":   c.ID.String(),
+			"name": c.Name,
+			"type": c.Type,
+		})
+	}
+	return map[string]any{"categories": items}, nil
+}
+
+func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUID, rawArgs string) (*TransactionDraftAction, map[string]any) {
+	var args struct {
+		TxType      string   `json:"tx_type"`
+		Title       string   `json:"title"`
+		Amount      float64  `json:"amount"`
+		CategoryID  *string  `json:"category_id"`
+		AccountID   *string  `json:"account_id"`
+		Description string   `json:"description"`
+		Date        string   `json:"date"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return nil, map[string]any{"status": "error", "message": "argumen draf transaksi tidak valid"}
+	}
+
+	txType := strings.ToLower(strings.TrimSpace(args.TxType))
+	if txType != "income" && txType != "expense" {
+		return nil, map[string]any{"status": "error", "message": "tx_type harus income atau expense"}
+	}
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		return nil, map[string]any{"status": "error", "message": "title tidak boleh kosong"}
+	}
+	if args.Amount <= 0 {
+		return nil, map[string]any{"status": "error", "message": "amount harus lebih besar dari 0"}
+	}
+
+	// Always enforce today's date (WIB) server-side; AI may never backdate drafts.
+	dateStr := time.Now().In(time.FixedZone("WIB", 7*3600)).Format("2006-01-02")
+
+	var validCategoryID *string
+	if args.CategoryID != nil && strings.TrimSpace(*args.CategoryID) != "" {
+		if cid, err := uuid.Parse(strings.TrimSpace(*args.CategoryID)); err == nil {
+			var count int64
+			e.db.WithContext(ctx).Model(&categories.Category{}).
+				Where("id = ? AND group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", cid, userID).
+				Count(&count)
+			if count > 0 {
+				s := cid.String()
+				validCategoryID = &s
+			}
+		}
+	}
+
+	var validAccountID *string
+	if args.AccountID != nil && strings.TrimSpace(*args.AccountID) != "" {
+		if aid, err := uuid.Parse(strings.TrimSpace(*args.AccountID)); err == nil {
+			accs, err := e.accountRepo.FindByUserID(userID)
+			if err == nil {
+				for _, a := range accs {
+					if a.ID == aid && a.IsActive {
+						s := aid.String()
+						validAccountID = &s
+						break
+					}
+				}
+			}
+		}
+	}
+
+	draft := &TransactionDraftAction{
+		Type:        "create_transaction",
+		TxType:      txType,
+		Title:       title,
+		Amount:      args.Amount,
+		CategoryID:  validCategoryID,
+		AccountID:   validAccountID,
+		Description: strings.TrimSpace(args.Description),
+		Date:        dateStr,
+	}
+
+	return draft, map[string]any{
+		"status":  "draft_ready",
+		"message": "Kartu konfirmasi siap ditampilkan ke pengguna. Ingatkan pengguna untuk menekan tombol Setujui & Simpan.",
+		"draft":   draft,
+	}
+}
+
+func (e *DBToolExecutor) proposeTransfer(_ context.Context, userID uuid.UUID, rawArgs string) (*AssistantAction, map[string]any) {
+	var args struct {
+		FromAccountID *string `json:"from_account_id"`
+		ToAccountID   *string `json:"to_account_id"`
+		Title         string  `json:"title"`
+		Amount        float64 `json:"amount"`
+		Description   string  `json:"description"`
+		Date          string  `json:"date"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return nil, map[string]any{"status": "error", "message": "argumen draf transfer tidak valid"}
+	}
+
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		title = "Transfer Antar Rekening"
+	}
+	if args.Amount <= 0 {
+		return nil, map[string]any{"status": "error", "message": "amount harus lebih besar dari 0"}
+	}
+
+	// Always enforce today's date (WIB) server-side; AI may never backdate transfer drafts.
+	dateStr := time.Now().In(time.FixedZone("WIB", 7*3600)).Format("2006-01-02")
+
+	validAccounts := map[uuid.UUID]bool{}
+	if accs, err := e.accountRepo.FindByUserID(userID); err == nil {
+		for _, a := range accs {
+			if a.IsActive {
+				validAccounts[a.ID] = true
+			}
+		}
+	}
+
+	var fromID, toID *string
+	if args.FromAccountID != nil {
+		if id, err := uuid.Parse(strings.TrimSpace(*args.FromAccountID)); err == nil && validAccounts[id] {
+			s := id.String()
+			fromID = &s
+		}
+	}
+	if args.ToAccountID != nil {
+		if id, err := uuid.Parse(strings.TrimSpace(*args.ToAccountID)); err == nil && validAccounts[id] {
+			if fromID == nil || *fromID != id.String() {
+				s := id.String()
+				toID = &s
+			}
+		}
+	}
+
+	draft := &AssistantAction{
+		Type:          "create_transfer",
+		Title:         title,
+		Amount:        args.Amount,
+		FromAccountID: fromID,
+		ToAccountID:   toID,
+		Description:   strings.TrimSpace(args.Description),
+		Date:          dateStr,
+	}
+
+	return draft, map[string]any{
+		"status":  "draft_ready",
+		"message": "Kartu konfirmasi transfer siap ditampilkan ke pengguna. Ingatkan pengguna untuk menekan tombol Setujui & Transfer.",
+		"draft":   draft,
+	}
+}
+
+func parseISODate(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse("2006-01-02", trimmed)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}

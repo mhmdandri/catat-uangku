@@ -34,6 +34,12 @@ type Config struct {
 	GoogleClientSecret  string
 	GoogleRedirectURL   string
 	FrontendRedirectURL string
+
+	NataAIAPIKey          string
+	NataAIBaseURL         string
+	NataAIModel           string
+	NataAIMaxTokens       int
+	NataAIRateLimitPerMin int
 }
 
 var Cfg *Config
@@ -107,7 +113,26 @@ func LoadConfig() {
 		GoogleClientSecret:  strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
 		GoogleRedirectURL:   resolveGoogleRedirectURL(os.Getenv("GOOGLE_REDIRECT_URL"), appEnv, appPort),
 		FrontendRedirectURL: resolveFrontendRedirectURL(os.Getenv("FRONTEND_REDIRECT_URL"), corsAllowedOrigins),
+
+		NataAIAPIKey:          strings.TrimSpace(os.Getenv("NATA_AI_API_KEY")),
+		NataAIBaseURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("NATA_AI_BASE_URL")), "/"),
+		NataAIModel:           strings.TrimSpace(os.Getenv("NATA_AI_MODEL")),
+		NataAIMaxTokens:       parsePositiveIntEnv("NATA_AI_MAX_TOKENS", 2048),
+		NataAIRateLimitPerMin: parsePositiveIntEnv("NATA_AI_RATE_LIMIT_PER_MIN", 20),
 	}
+}
+
+func parsePositiveIntEnv(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		log.Printf("nilai %s tidak valid (%q), menggunakan default %d", key, raw, fallback)
+		return fallback
+	}
+	return parsed
 }
 
 func resolveGoogleRedirectURL(raw, appEnv, appPort string) string {
