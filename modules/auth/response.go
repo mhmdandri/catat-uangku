@@ -21,6 +21,7 @@ type MeUserProfile struct {
 	Bio            string `json:"bio"`
 	AvatarURL      string `json:"avatarUrl"`
 	PeriodStartDay int    `json:"periodStartDay"`
+	BuddyConfig    string `json:"buddyConfig,omitempty"`
 }
 
 type MeData struct {

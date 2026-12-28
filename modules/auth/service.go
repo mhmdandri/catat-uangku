@@ -478,6 +478,7 @@ func (s *service) Me(userID uuid.UUID) (MeResponse, error) {
 		Bio:            stringValue(profile.Bio),
 		AvatarURL:      stringValue(profile.AvatarURL),
 		PeriodStartDay: common.NormalizePeriodStartDay(profile.PeriodStartDay),
+		BuddyConfig:    stringValue(profile.BuddyConfig),
 	}
 
 	return MeResponse{
