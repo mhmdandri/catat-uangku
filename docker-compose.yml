@@ -75,6 +75,11 @@ services:
       MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Natakas}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-uangku.mohaproject.tech}
+      NATA_AI_API_KEY: ${NATA_AI_API_KEY:-}
+      NATA_AI_BASE_URL: ${NATA_AI_BASE_URL:-}
+      NATA_AI_MODEL: ${NATA_AI_MODEL:-}
+      NATA_AI_MAX_TOKENS: ${NATA_AI_MAX_TOKENS:-2048}
+      NATA_AI_RATE_LIMIT_PER_MIN: ${NATA_AI_RATE_LIMIT_PER_MIN:-20}
     depends_on:
       db:
         condition: service_healthy
