@@ -38,11 +38,14 @@ CREATE TABLE IF NOT EXISTS email_change_tokens (
     id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id uuid NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
     new_email varchar(100) NOT NULL,
-    token_hash varchar(255) NOT NULL UNIQUE,
+    token_hash varchar(255) NOT NULL,
     expires_at timestamptz NOT NULL,
     used_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_change_tokens_token_hash
+    ON email_change_tokens (token_hash);
 
 CREATE INDEX IF NOT EXISTS idx_email_change_tokens_user_id
     ON email_change_tokens (user_id);
