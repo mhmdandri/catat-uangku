@@ -10,9 +10,33 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+func bindTransactionRequest(c *gin.Context, dst *transactions.TransactionRequest) (int, error) {
+	ct := strings.ToLower(strings.TrimSpace(c.ContentType()))
+	switch ct {
+	case "", binding.MIMEJSON:
+		if err := c.ShouldBindJSON(dst); err != nil {
+			return http.StatusBadRequest, err
+		}
+		return http.StatusOK, nil
+	case binding.MIMEMultipartPOSTForm:
+		if err := c.ShouldBindWith(dst, binding.FormMultipart); err != nil {
+			return http.StatusBadRequest, err
+		}
+		return http.StatusOK, nil
+	case binding.MIMEPOSTForm:
+		if err := c.ShouldBindWith(dst, binding.Form); err != nil {
+			return http.StatusBadRequest, err
+		}
+		return http.StatusOK, nil
+	default:
+		return http.StatusUnsupportedMediaType, errors.New("Content-Type tidak didukung")
+	}
+}
 
 type transactionHandler struct {
 	transactionService transactions.Service
@@ -71,8 +95,8 @@ func (h *transactionHandler) CreateTransaction(c *gin.Context) {
 		return
 	}
 	var transactionRequest transactions.TransactionRequest
-	if err := c.ShouldBind(&transactionRequest); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
+	if status, err := bindTransactionRequest(c, &transactionRequest); err != nil {
+		c.JSON(status, gin.H{
 			"error": err.Error(),
 		})
 		return
@@ -89,7 +113,7 @@ func (h *transactionHandler) CreateTransaction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{
-		"data": newTransaction,
+		"data": transactions.FormatTransactionResponse(newTransaction),
 	})
 }
 
@@ -518,8 +542,8 @@ func (h *transactionHandler) UpdateTransaction(c *gin.Context) {
 		return
 	}
 	var transactionRequest transactions.TransactionRequest
-	if err := c.ShouldBind(&transactionRequest); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
+	if status, err := bindTransactionRequest(c, &transactionRequest); err != nil {
+		c.JSON(status, gin.H{
 			"error": err.Error(),
 		})
 		return
@@ -540,7 +564,7 @@ func (h *transactionHandler) UpdateTransaction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"data": updatedTransaction,
+		"data": transactions.FormatTransactionResponse(updatedTransaction),
 	})
 }
 

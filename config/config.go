@@ -29,6 +29,8 @@ type Config struct {
 	CookieSameSite string
 
 	CORSAllowedOrigins []string
+	TrustedProxies     []string
+	EnableSwagger      bool
 
 	GoogleClientID      string
 	GoogleClientSecret  string
@@ -82,6 +84,13 @@ func LoadConfig() {
 	}
 
 	corsAllowedOrigins := parseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"), os.Getenv("FRONTEND_URL"))
+	trustedProxies := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"), appEnv)
+	enableSwagger := appEnv != "production"
+	if rawSwagger := strings.TrimSpace(os.Getenv("ENABLE_SWAGGER")); rawSwagger != "" {
+		if parsed, parseErr := strconv.ParseBool(rawSwagger); parseErr == nil {
+			enableSwagger = parsed
+		}
+	}
 
 	Cfg = &Config{
 		AppPort:    appPort,
@@ -102,6 +111,8 @@ func LoadConfig() {
 		CookieSameSite: strings.ToLower(strings.TrimSpace(os.Getenv("COOKIE_SAMESITE"))),
 
 		CORSAllowedOrigins: corsAllowedOrigins,
+		TrustedProxies:     trustedProxies,
+		EnableSwagger:      enableSwagger,
 
 		GoogleClientID:      strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
 		GoogleClientSecret:  strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
@@ -175,4 +186,27 @@ func parseAllowedOrigins(raw, frontendURL string) []string {
 		return []string{fallback}
 	}
 	return []string{"http://localhost:3000"}
+}
+
+func parseTrustedProxies(raw, appEnv string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		// Default aman: loopback + subnet private Docker (Nginx Proxy Manager & catat-frontend).
+		// Tidak pernah mempercayai 0.0.0.0/0.
+		if appEnv == "production" {
+			return []string{"127.0.0.1", "::1", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16"}
+		}
+		return []string{"127.0.0.1", "::1"}
+	}
+	if strings.EqualFold(trimmed, "none") {
+		return nil
+	}
+	parts := strings.Split(trimmed, ",")
+	proxies := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			proxies = append(proxies, v)
+		}
+	}
+	return proxies
 }

@@ -185,7 +185,12 @@ func (s *stubRefreshRepo) Create(rt RefreshToken) (RefreshToken, error) { return
 func (s *stubRefreshRepo) FindValidByHash(string) (RefreshToken, error) {
 	return RefreshToken{}, gorm.ErrRecordNotFound
 }
-func (s *stubRefreshRepo) Revoke(uuid.UUID) error { return nil }
+func (s *stubRefreshRepo) Revoke(uuid.UUID) error            { return nil }
+func (s *stubRefreshRepo) RevokeAllByUserID(uuid.UUID) error { return nil }
+func (s *stubRefreshRepo) RevokeFamily(uuid.UUID) error      { return nil }
+func (s *stubRefreshRepo) Rotate(string, string, time.Duration) (RotateResult, error) {
+	return RotateResult{}, ErrInvalidRefreshToken
+}
 
 func TestRegisterVerifyEmailAndLoginFlow(t *testing.T) {
 	prevCfg := config.Cfg

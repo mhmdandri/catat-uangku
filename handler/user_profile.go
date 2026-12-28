@@ -4,16 +4,113 @@ import (
 	"catatan-keuangan/modules/user_profile"
 	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+const maxAvatarSizeBytes int64 = 2 * 1024 * 1024 // 2 MB
+
+var allowedAvatarTypes = map[string]struct {
+	canonicalExt string
+	mime         string
+}{
+	".jpg":  {canonicalExt: ".jpg", mime: "image/jpeg"},
+	".jpeg": {canonicalExt: ".jpg", mime: "image/jpeg"},
+	".png":  {canonicalExt: ".png", mime: "image/png"},
+	".webp": {canonicalExt: ".webp", mime: "image/webp"},
+}
+
+func validateAvatarFile(file *multipart.FileHeader) (string, error) {
+	if file == nil || file.Size <= 0 {
+		return "", errors.New("file avatar kosong")
+	}
+	if file.Size > maxAvatarSizeBytes {
+		return "", errors.New("ukuran file avatar maksimal 2MB")
+	}
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(file.Filename)))
+	spec, ok := allowedAvatarTypes[ext]
+	if !ok {
+		return "", errors.New("format avatar tidak didukung, gunakan JPG, PNG, atau WEBP")
+	}
+	src, err := file.Open()
+	if err != nil {
+		return "", errors.New("gagal membaca file avatar")
+	}
+	defer src.Close()
+
+	head := make([]byte, 512)
+	n, err := src.Read(head)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", errors.New("gagal membaca file avatar")
+	}
+	if n == 0 || http.DetectContentType(head[:n]) != spec.mime {
+		return "", errors.New("konten file avatar tidak sesuai format gambar yang diizinkan")
+	}
+	return spec.canonicalExt, nil
+}
+
+// ServePublicAvatar menyajikan file avatar publik secara terkontrol tanpa membuka direktori uploads lainnya.
+func ServePublicAvatar(avatarDir string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		name := strings.TrimSpace(c.Param("filename"))
+		if name == "" || name == "." || name == ".." ||
+			strings.ContainsAny(name, `/\`) || filepath.Base(name) != name {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+
+		absBase, err := filepath.Abs(avatarDir)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		cleanBase := filepath.Clean(absBase)
+		candidate := filepath.Clean(filepath.Join(cleanBase, name))
+		if !strings.HasPrefix(candidate, cleanBase+string(os.PathSeparator)) {
+			c.Status(http.StatusForbidden)
+			return
+		}
+
+		info, err := os.Lstat(candidate)
+		if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			c.Status(http.StatusNotFound)
+			return
+		}
+
+		f, err := os.Open(candidate)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		defer f.Close()
+
+		ext := strings.ToLower(filepath.Ext(name))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Cache-Control", "public, max-age=86400")
+		if ext == ".svg" {
+			// Legacy SVG avatars tetap dapat ditampilkan sebagai gambar, namun script diblokir total oleh sandbox CSP.
+			c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+			c.Header("Content-Type", "image/svg+xml")
+		} else {
+			head := make([]byte, 512)
+			n, _ := f.Read(head)
+			_, _ = f.Seek(0, io.SeekStart)
+			if n > 0 {
+				c.Header("Content-Type", http.DetectContentType(head[:n]))
+			}
+		}
+
+		http.ServeContent(c.Writer, c.Request, name, info.ModTime(), f)
+	}
+}
 
 type userProfileHandler struct {
 	profileService userprofile.Service
@@ -104,25 +201,45 @@ func (h *userProfileHandler) UploadAvatar(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "file avatar diperlukan"})
 		return
 	}
-	if file.Size == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file avatar kosong"})
+	canonicalExt, valErr := validateAvatarFile(file)
+	if valErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
 		return
 	}
-	ext := filepath.Ext(file.Filename)
-	filename := fmt.Sprintf("%s_%d%s", userID.String(), time.Now().UnixNano(), ext)
+	filename := fmt.Sprintf("%s_%s%s", userID.String(), uuid.NewString(), canonicalExt)
 	saveDir := filepath.Join("uploads", "avatars")
-	if err := os.MkdirAll(saveDir, 0755); err != nil {
+	if err := os.MkdirAll(saveDir, 0750); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal menyiapkan folder upload"})
 		return
 	}
 	dstPath := filepath.Join(saveDir, filename)
-	if err := c.SaveUploadedFile(file, dstPath); err != nil {
+	src, err := file.Open()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "gagal membuka file avatar"})
+		return
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal menyimpan file"})
+		return
+	}
+	written, copyErr := io.Copy(dst, io.LimitReader(src, maxAvatarSizeBytes+1))
+	closeErr := dst.Close()
+	if copyErr != nil || closeErr != nil || written <= 0 || written > maxAvatarSizeBytes {
+		_ = os.Remove(dstPath)
+		if written > maxAvatarSizeBytes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ukuran file avatar maksimal 2MB"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "gagal menyimpan file"})
 		return
 	}
 	avatarURL := fmt.Sprintf("/%s", filepath.ToSlash(dstPath))
 	profile, err := h.profileService.UpdateAvatar(userID, avatarURL)
 	if err != nil {
+		_ = os.Remove(dstPath)
 		status := http.StatusBadRequest
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			status = http.StatusNotFound

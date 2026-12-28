@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/transactions"
 	"time"
 
@@ -39,8 +40,9 @@ func NewRepository(db *gorm.DB) *repository {
 func (r *repository) GetTransactionMetrics(userID uuid.UUID, startDate, endDate time.Time) ([]TransactionMetricRow, error) {
 	var rows []TransactionMetricRow
 	err := r.db.Table("transactions").
-		Select("date, type, total_amount").
-		Where("created_by_user_id = ? AND date >= ? AND date < ? AND is_transfer = ?", userID, startDate, endDate, false).
+		Select("transactions.date, transactions.type, transactions.total_amount").
+		Where("transactions.date >= ? AND transactions.date < ? AND transactions.is_transfer = ?", startDate, endDate, false).
+		Where(common.SQLUserVisibleTransactionScope("transactions"), userID, userID, userID).
 		Scan(&rows).Error
 	return rows, err
 }
@@ -50,7 +52,8 @@ func (r *repository) GetExpenseByCategory(userID uuid.UUID, startDate, endDate t
 	err := r.db.Table("transactions t").
 		Select("c.id AS category_id, c.name AS name, COALESCE(NULLIF(c.color, ''), '#6B7280') AS color, COALESCE(NULLIF(c.icon, ''), 'Circle') AS icon, COALESCE(SUM(ABS(t.total_amount)), 0) AS amount").
 		Joins("JOIN categories c ON c.id = t.category_id").
-		Where("t.created_by_user_id = ? AND t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", userID, "expense", startDate, endDate, false).
+		Where("t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", "expense", startDate, endDate, false).
+		Where(common.SQLUserVisibleTransactionScope("t"), userID, userID, userID).
 		Group("c.id, c.name, c.color, c.icon").
 		Order("amount DESC").
 		Scan(&rows).Error
@@ -67,8 +70,8 @@ func (r *repository) GetRecentTransactions(userID uuid.UUID, limit int) ([]trans
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("created_by_user_id = ?", userID).
-		Order("date DESC, created_at DESC").
+		Where(common.SQLUserVisibleTransactionScope("transactions"), userID, userID, userID).
+		Order("transactions.date DESC, transactions.created_at DESC").
 		Limit(limit).
 		Find(&list).Error
 	return list, err

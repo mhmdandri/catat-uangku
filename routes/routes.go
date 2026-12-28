@@ -21,13 +21,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"time"
 )
 
 func InitRoutes(r *gin.Engine) {
+	sharedMailer := mailer.NewMailAPIMailer()
+	refreshRepository := auth.NewRefreshRepository(database.DB)
+	emailChangeRepository := users.NewEmailChangeRepository(database.DB)
 	userProfileRepository := userprofile.NewRepository(database.DB)
 	userProfileService := userprofile.NewService(userProfileRepository)
 	userRepository := users.NewRepository(database.DB)
-	userService := users.NewService(userRepository, userProfileService)
+	userService := users.NewService(userRepository, userProfileService).
+		WithSessionRevoker(refreshRepository).
+		WithEmailChange(emailChangeRepository, sharedMailer)
 	userHandler := handler.NewUserHandler(userService)
 	userProfileHandler := handler.NewUserProfileHandler(userProfileService)
 	accountRepository := accounts.NewRepository(database.DB)
@@ -45,7 +51,6 @@ func InitRoutes(r *gin.Engine) {
 	dashboardService := dashboard.NewService(dashboardRepository, accountRepository).
 		WithUserPeriodLookup(userPeriodLookup)
 	dashboardHandler := handler.NewDashboardHandler(dashboardService)
-	sharedMailer := mailer.NewMailAPIMailer()
 	notificationRepository := notifications.NewRepository(database.DB)
 	notificationService := notifications.NewService(notificationRepository)
 	notificationHandler := handler.NewNotificationHandler(notificationService)
@@ -77,25 +82,64 @@ func InitRoutes(r *gin.Engine) {
 	categoryHandler := handler.NewCategory(categoryService)
 	transactionRepository := transactions.NewRepository(database.DB)
 	attachmentRepository := attachments.NewRepository(database.DB)
-	attachmentService := attachments.NewService(attachmentRepository, "uploads/attachments", "/uploads/attachments")
+	attachmentService := attachments.NewService(attachmentRepository, "uploads/attachments", "/api/v1/attachments")
 	transactionService := transactions.NewService(transactionRepository, database.DB, attachmentService, categoryRepository).
 		WithNotifier(notificationService)
 	transactionHandler := handler.NewTransactionHandler(transactionService).
 		WithPeriodLookups(userPeriodLookup, groupPeriodLookup)
-	refreshRepository := auth.NewRefreshRepository(database.DB)
+	attachmentHandler := handler.NewAttachmentHandler(attachmentService, transactionService)
 	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB).
 		WithPendingInvitationNotifier(notificationService)
 	authHandler := handler.NewAuthHandler(authService)
+	// Rate limiters (M04): in-memory bounded token bucket tanpa Redis tambahan.
+	loginIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 10, Burst: 15, Window: time.Minute, KeyFunc: middleware.IPKey,
+	})
+	loginAccountLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 5, Window: 15 * time.Minute, KeyFunc: middleware.CompositeIPAndEmailKey,
+	})
+	registerIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 5, Window: 15 * time.Minute, KeyFunc: middleware.IPKey,
+	})
+	forgotIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 5, Window: 15 * time.Minute, KeyFunc: middleware.IPKey,
+	})
+	forgotEmailLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 3, Window: 15 * time.Minute, KeyFunc: middleware.EmailHashKey,
+	})
+	resetIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 10, Window: 15 * time.Minute, KeyFunc: middleware.IPKey,
+	})
+	resendIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 5, Window: 15 * time.Minute, KeyFunc: middleware.IPKey,
+	})
+	resendEmailLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 3, Window: 15 * time.Minute, KeyFunc: middleware.EmailHashKey,
+	})
+	refreshIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 30, Window: time.Minute, KeyFunc: middleware.IPKey,
+	})
+	uploadIPLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 20, Window: time.Minute, KeyFunc: middleware.IPKey,
+	})
+	uploadUserLimiter := middleware.NewRateLimiter(middleware.RateLimitConfig{
+		Requests: 15, Window: time.Minute, KeyFunc: middleware.UserIDKey,
+	})
+
+	r.GET("/healthz", func(c *gin.Context) {
+		c.JSON(200, gin.H{"status": "ok"})
+	})
 	v1 := r.Group("/api/v1")
 	{
-		v1.POST("/auth/login", authHandler.Login)
-		v1.POST("/auth/register", authHandler.Register)
-		v1.POST("/auth/verify-email", authHandler.VerifyEmail)
-		v1.POST("/auth/resend-verification", authHandler.ResendVerification)
-		v1.POST("/auth/refresh", authHandler.RefreshToken)
+		v1.POST("/auth/login", loginIPLimiter.Middleware(), loginAccountLimiter.Middleware(), authHandler.Login)
+		v1.POST("/auth/register", registerIPLimiter.Middleware(), authHandler.Register)
+		v1.POST("/auth/verify-email", resetIPLimiter.Middleware(), authHandler.VerifyEmail)
+		v1.POST("/auth/resend-verification", resendIPLimiter.Middleware(), resendEmailLimiter.Middleware(), authHandler.ResendVerification)
+		v1.POST("/auth/refresh", refreshIPLimiter.Middleware(), authHandler.RefreshToken)
 		v1.POST("/auth/logout", authHandler.Logout)
-		v1.POST("/auth/forgot-password", authHandler.ForgotPassword)
-		v1.POST("/auth/reset-password", authHandler.ResetPassword)
+		v1.POST("/auth/forgot-password", forgotIPLimiter.Middleware(), forgotEmailLimiter.Middleware(), authHandler.ForgotPassword)
+		v1.POST("/auth/reset-password", resetIPLimiter.Middleware(), authHandler.ResetPassword)
+		v1.POST("/users/email/confirm", resetIPLimiter.Middleware(), userHandler.ConfirmEmailChange)
 		v1.GET("/auth/google/login", authHandler.GoogleLogin)
 		v1.GET("/auth/google/mobile", authHandler.GoogleLogin)
 		v1.POST("/auth/google/mobile", authHandler.GoogleMobileExchange)
@@ -109,11 +153,12 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/reports/financial", reportHandler.GetFinancialReport)
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)
-		v1.POST("/profile/avatar", userProfileHandler.UploadAvatar)
+		v1.POST("/profile/avatar", uploadIPLimiter.Middleware(), uploadUserLimiter.Middleware(), userProfileHandler.UploadAvatar)
 		v1.DELETE("/profile/avatar", userProfileHandler.DeleteAvatar)
 		v1.GET("/users", userHandler.GetAllUsers)
 		v1.POST("/users", userHandler.PostUserHandler)
 		v1.PUT("/users/password", userHandler.ChangePassword)
+		v1.POST("/users/email/request-change", userHandler.RequestEmailChange)
 		v1.GET("/users/:id", userHandler.GetUserByID)
 		v1.PUT("/users/:id", userHandler.UpdateUserHandler)
 		v1.DELETE("/users/:id", userHandler.DeleteUserHandler)
@@ -143,15 +188,18 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/categories", categoryHandler.GetAllCategoriesHandler)
 		v1.DELETE("/categories/:id", categoryHandler.DeleteCategoryHandler)
 
-		v1.POST("/transactions", transactionHandler.CreateTransaction)
+		v1.POST("/transactions", uploadIPLimiter.Middleware(), uploadUserLimiter.Middleware(), transactionHandler.CreateTransaction)
 		v1.POST("/transactions/transfer", transactionHandler.CreateTransfer)
 		v1.GET("/transactions", transactionHandler.GetAllTransactions)
 		v1.GET("/transactions/:id", transactionHandler.GetTransactionByID)
 		v1.GET("/transactions/account/:account_id", transactionHandler.GetTransactionsByAccountID)
 		v1.GET("/transactions/user/:id", transactionHandler.GetTransactionByUserID)
 		v1.DELETE("/transactions/:id", transactionHandler.DeleteTransaction)
-		v1.PUT("/transactions/:id", transactionHandler.UpdateTransaction)
+		v1.PUT("/transactions/:id", uploadIPLimiter.Middleware(), uploadUserLimiter.Middleware(), transactionHandler.UpdateTransaction)
 		v1.GET("/transactions/group/:id", transactionHandler.GetTransactionsByGroupID)
+
+		v1.GET("/attachments/:id", attachmentHandler.GetAttachment)
+		v1.DELETE("/attachments/:id", attachmentHandler.DeleteAttachment)
 
 		v1.GET("/notifications", notificationHandler.GetNotificationsHandler)
 		v1.GET("/notifications/unread-count", notificationHandler.GetUnreadCountHandler)

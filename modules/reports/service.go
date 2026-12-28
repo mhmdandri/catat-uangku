@@ -106,7 +106,7 @@ func (s *service) GetFinancialReportWithOptions(userID uuid.UUID, opts ReportQue
 		return FinancialReportResponse{}, err
 	}
 
-	groupTxCount, err := s.repo.CountGroupTransactions(groupIDs)
+	groupTxCount, err := s.repo.CountGroupTransactions(groupIDs, userID)
 	if err != nil {
 		return FinancialReportResponse{}, err
 	}
@@ -217,15 +217,19 @@ func (s *service) buildGroupReport(
 	trendRangeStart := trendWindows[0].Start
 	trendRangeEnd := trendWindows[len(trendWindows)-1].EndExclusive
 
-	accs, err := s.repo.GetGroupAccounts(g.ID)
+	rawAccs, err := s.repo.GetGroupAccounts(g.ID, userID)
 	if err != nil {
 		return GroupReport{}, err
 	}
-	txs, err := s.repo.GetGroupTransactions(g.ID, startDate, endDate)
+	accs := filterVisibleGroupAccounts(rawAccs, userID)
+
+	rawTxs, err := s.repo.GetGroupTransactions(g.ID, userID, startDate, endDate)
 	if err != nil {
 		return GroupReport{}, err
 	}
-	metrics, err := s.repo.GetGroupTrendMetrics(g.ID, trendRangeStart, trendRangeEnd)
+	txs := filterVisibleGroupTransactions(rawTxs, userID)
+
+	metrics, err := s.repo.GetGroupTrendMetrics(g.ID, userID, trendRangeStart, trendRangeEnd)
 	if err != nil {
 		return GroupReport{}, err
 	}
@@ -263,6 +267,40 @@ func (s *service) buildGroupReport(
 		MemberBreakdown:   buildMemberBreakdown(g, txs),
 		Transactions:      transactions.FormatTransactionResponses(filteredTxs),
 	}, nil
+}
+
+// filterVisibleGroupAccounts adalah defense-in-depth agar akun grup non-shared milik anggota lain tidak bocor.
+func filterVisibleGroupAccounts(accs []accounts.Account, userID uuid.UUID) []accounts.Account {
+	visible := make([]accounts.Account, 0, len(accs))
+	for _, a := range accs {
+		if a.Scope == "group" && !a.IsShared && a.OwnerUserID != uuid.Nil && a.OwnerUserID != userID {
+			continue
+		}
+		visible = append(visible, a)
+	}
+	return visible
+}
+
+// filterVisibleGroupTransactions adalah defense-in-depth agar transaksi pada akun grup non-shared milik anggota lain tidak bocor.
+func filterVisibleGroupTransactions(txs []transactions.Transactions, userID uuid.UUID) []transactions.Transactions {
+	visible := make([]transactions.Transactions, 0, len(txs))
+	for _, tx := range txs {
+		hidden := false
+		for _, line := range tx.TransactionLines {
+			if line.Accounts.ID != uuid.Nil &&
+				line.Accounts.Scope == "group" &&
+				!line.Accounts.IsShared &&
+				line.Accounts.OwnerUserID != uuid.Nil &&
+				line.Accounts.OwnerUserID != userID {
+				hidden = true
+				break
+			}
+		}
+		if !hidden {
+			visible = append(visible, tx)
+		}
+	}
+	return visible
 }
 
 func aggregateScopedReport(

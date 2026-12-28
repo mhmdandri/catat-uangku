@@ -72,6 +72,42 @@ func buildEmailVerificationEmail(userName, verifyURL string) (subject, textBody,
 	return subject, textBody, htmlBody
 }
 
+func buildEmailChangeVerificationEmail(userName, verifyURL string) (subject, textBody, htmlBody string) {
+	displayName := strings.TrimSpace(userName)
+	if displayName == "" {
+		displayName = "Pengguna"
+	}
+
+	subject = "Konfirmasi Perubahan Email Natakas"
+	textBody = fmt.Sprintf(
+		"Halo %s,\n\nKami menerima permintaan untuk mengubah alamat email akun Natakas Anda ke alamat ini.\n\nKlik tautan berikut untuk mengonfirmasi perubahan email (berlaku selama 30 menit):\n%s\n\nJika Anda tidak meminta perubahan ini, abaikan email ini. Email akun Anda tidak akan berubah.\n\nSalam,\nTim Natakas",
+		displayName,
+		verifyURL,
+	)
+	escapedName := html.EscapeString(displayName)
+	escapedURL := html.EscapeString(verifyURL)
+	htmlBody = fmt.Sprintf(`<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:24px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:12px;padding:32px;border:1px solid #e4e4e7;">
+    <h2 style="margin:0 0 12px;font-size:20px;color:#18181b;">Konfirmasi Perubahan Email Natakas</h2>
+    <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#3f3f46;">
+      Halo <strong>%s</strong>, kami menerima permintaan untuk mengubah alamat email akun Natakas Anda ke alamat email ini. Tautan ini berlaku selama <strong>30 menit</strong>.
+    </p>
+    <p style="margin:24px 0;text-align:center;">
+      <a href="%s" style="display:inline-block;padding:12px 24px;background-color:#16a34a;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Konfirmasi Email Baru</a>
+    </p>
+    <p style="margin:0 0 8px;font-size:12px;color:#71717a;">Jika tombol di atas tidak berfungsi, salin dan buka tautan berikut di browser Anda:</p>
+    <p style="margin:0 0 20px;font-size:12px;word-break:break-all;color:#16a34a;">%s</p>
+    <hr style="border:none;border-top:1px solid #e4e4e7;margin:20px 0;">
+    <p style="margin:0;font-size:12px;color:#71717a;">Jika Anda tidak meminta perubahan ini, abaikan email ini. Alamat email akun Anda tidak akan berubah.</p>
+  </div>
+</body>
+</html>`, escapedName, escapedURL, escapedURL)
+	return subject, textBody, htmlBody
+}
+
 func formatRoleLabel(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "admin":

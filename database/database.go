@@ -50,6 +50,7 @@ func ConnectDB() {
 	}
 	err = db.AutoMigrate(
 		&users.User{},
+		&users.EmailChangeToken{},
 		&groups.Group{},
 		&categories.Category{},
 		&accounts.Account{},
@@ -76,7 +77,28 @@ func ConnectDB() {
 	if err := ensurePeriodStartDayDefaults(db); err != nil {
 		log.Fatal("Gagal memastikan default tanggal mulai periode", err)
 	}
+	if err := ensureRefreshTokenSchema(db); err != nil {
+		log.Fatal("Gagal memastikan schema refresh token", err)
+	}
 	seedCategories(db)
+}
+
+func ensureRefreshTokenSchema(db *gorm.DB) error {
+	if err := db.Exec(`
+		UPDATE refresh_tokens
+		SET family_id = id
+		WHERE family_id IS NULL;
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_active
+		ON refresh_tokens (user_id, revoked_at)
+		WHERE revoked_at IS NULL;
+	`).Error; err != nil {
+		return err
+	}
+	return nil
 }
 
 func ensurePeriodStartDayDefaults(db *gorm.DB) error {

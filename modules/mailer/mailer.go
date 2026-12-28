@@ -115,6 +115,21 @@ func (m *MailAPIMailer) SendEmailVerification(ctx context.Context, toEmail, user
 	})
 }
 
+func (m *MailAPIMailer) SendEmailChangeVerification(ctx context.Context, toEmail, userName, verifyURL string) error {
+	if !m.IsConfigured() {
+		log.Println("[users] MAIL_API_URL belum dikonfigurasi; token perubahan email dibuat tanpa mengirim email")
+		return nil
+	}
+
+	subject, textBody, htmlBody := buildEmailChangeVerificationEmail(userName, verifyURL)
+	return m.Send(ctx, Message{
+		To:      toEmail,
+		Subject: subject,
+		Text:    textBody,
+		HTML:    htmlBody,
+	})
+}
+
 func (m *MailAPIMailer) SendGroupInvitation(ctx context.Context, params GroupInvitationEmailParams) error {
 	if !m.IsConfigured() {
 		log.Println("[mailer] MAIL_API_URL belum dikonfigurasi; undangan grup dibuat tanpa mengirim email")

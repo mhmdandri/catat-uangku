@@ -143,8 +143,10 @@ func (s *service) Update(userID uuid.UUID, req UpdateProfileRequest) (UserProfil
 		avatar := strings.TrimSpace(*req.AvatarURL)
 		if avatar == "" {
 			profile.AvatarURL = nil
-		} else {
+		} else if isSafeAvatarURL(avatar) {
 			profile.AvatarURL = &avatar
+		} else {
+			return UserProfile{}, errors.New("avatar_url tidak valid")
 		}
 	}
 	if req.PeriodStartDay != nil {
@@ -223,4 +225,18 @@ func calculateAge(birthdate *time.Time) *int {
 		years = 0
 	}
 	return &years
+}
+
+func isSafeAvatarURL(raw string) bool {
+	if strings.Contains(raw, "..") || strings.Contains(raw, "\\") {
+		return false
+	}
+	if strings.HasPrefix(raw, "/uploads/avatars/") {
+		return len(raw) > len("/uploads/avatars/")
+	}
+	// Izinkan URL avatar HTTPS Google (untuk sinkronisasi OAuth existing)
+	return strings.HasPrefix(raw, "https://lh3.googleusercontent.com/") ||
+		strings.HasPrefix(raw, "https://lh4.googleusercontent.com/") ||
+		strings.HasPrefix(raw, "https://lh5.googleusercontent.com/") ||
+		strings.HasPrefix(raw, "https://lh6.googleusercontent.com/")
 }

@@ -80,7 +80,7 @@ func (s *service) Update(userID, ID uuid.UUID, accountRequest AccountUpdateReque
 	if err != nil {
 		return Account{}, err
 	}
-	if err := s.ensureAccountAccess(account, userID); err != nil {
+	if err := s.ensureAccountManageAccess(account, userID); err != nil {
 		return Account{}, err
 	}
 	account.Name = accountRequest.Name
@@ -97,7 +97,7 @@ func (s *service) Delete(userID, ID uuid.UUID) (Account, error) {
 	if err != nil {
 		return Account{}, err
 	}
-	if err := s.ensureAccountAccess(account, userID); err != nil {
+	if err := s.ensureAccountManageAccess(account, userID); err != nil {
 		return Account{}, err
 	}
 	if err := s.ensureNoTransactions(ID); err != nil {
@@ -115,22 +115,11 @@ func (s *service) FindByUserID(userID uuid.UUID) ([]Account, error) {
 }
 
 func (s *service) ensureAccountAccess(account Account, userID uuid.UUID) error {
-	if account.Scope == "group" {
-		if account.GroupID == nil {
-			return common.ErrForbidden
-		}
-		if err := common.EnsureGroupMember(s.db, *account.GroupID, userID); err != nil {
-			return err
-		}
-		if account.OwnerUserID != userID && !account.IsShared {
-			return common.ErrForbidden
-		}
-		return nil
-	}
-	if account.OwnerUserID != userID {
-		return common.ErrForbidden
-	}
-	return nil
+	return common.CanReadAccount(s.db, account.Scope, account.OwnerUserID, account.GroupID, account.IsShared, userID)
+}
+
+func (s *service) ensureAccountManageAccess(account Account, userID uuid.UUID) error {
+	return common.CanManageAccount(s.db, account.Scope, account.OwnerUserID, account.GroupID, account.IsShared, userID)
 }
 
 func (s *service) ensureNoTransactions(accountID uuid.UUID) error {

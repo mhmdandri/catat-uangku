@@ -79,6 +79,8 @@ func (s *stubTxService) GetTransactionByGroupIDPaginated(userID, groupID uuid.UU
 	s.gotGroupLimit = limit
 	return s.paginatedRes, s.err
 }
+func (s *stubTxService) AuthorizeAttachmentRead(uuid.UUID, uuid.UUID) error  { return nil }
+func (s *stubTxService) AuthorizeAttachmentWrite(uuid.UUID, uuid.UUID) error { return nil }
 
 func TestCreateTransferHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)

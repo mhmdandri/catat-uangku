@@ -2,6 +2,7 @@ package reports
 
 import (
 	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/transactions"
 	"time"
 
@@ -17,13 +18,13 @@ type TrendMetricRow struct {
 
 type Repository interface {
 	CountPersonalTransactions(userID uuid.UUID) (int64, error)
-	CountGroupTransactions(groupIDs []uuid.UUID) (int64, error)
+	CountGroupTransactions(groupIDs []uuid.UUID, userID uuid.UUID) (int64, error)
 	GetPersonalAccounts(userID uuid.UUID) ([]accounts.Account, error)
-	GetGroupAccounts(groupID uuid.UUID) ([]accounts.Account, error)
+	GetGroupAccounts(groupID, userID uuid.UUID) ([]accounts.Account, error)
 	GetPersonalTransactions(userID uuid.UUID, startDate, endDate time.Time) ([]transactions.Transactions, error)
-	GetGroupTransactions(groupID uuid.UUID, startDate, endDate time.Time) ([]transactions.Transactions, error)
+	GetGroupTransactions(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]transactions.Transactions, error)
 	GetPersonalTrendMetrics(userID uuid.UUID, startDate, endDate time.Time) ([]TrendMetricRow, error)
-	GetGroupTrendMetrics(groupID uuid.UUID, startDate, endDate time.Time) ([]TrendMetricRow, error)
+	GetGroupTrendMetrics(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]TrendMetricRow, error)
 }
 
 type repository struct {
@@ -42,13 +43,14 @@ func (r *repository) CountPersonalTransactions(userID uuid.UUID) (int64, error) 
 	return count, err
 }
 
-func (r *repository) CountGroupTransactions(groupIDs []uuid.UUID) (int64, error) {
+func (r *repository) CountGroupTransactions(groupIDs []uuid.UUID, userID uuid.UUID) (int64, error) {
 	if len(groupIDs) == 0 {
 		return 0, nil
 	}
 	var count int64
 	err := r.db.Model(&transactions.Transactions{}).
-		Where("scope = ? AND group_id IN ? AND is_transfer = ?", "group", groupIDs, false).
+		Where("transactions.scope = ? AND transactions.group_id IN ? AND transactions.is_transfer = ?", "group", groupIDs, false).
+		Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), userID).
 		Count(&count).Error
 	return count, err
 }
@@ -63,11 +65,11 @@ func (r *repository) GetPersonalAccounts(userID uuid.UUID) ([]accounts.Account, 
 	return list, err
 }
 
-func (r *repository) GetGroupAccounts(groupID uuid.UUID) ([]accounts.Account, error) {
+func (r *repository) GetGroupAccounts(groupID, userID uuid.UUID) ([]accounts.Account, error) {
 	var list []accounts.Account
 	err := r.db.Model(&accounts.Account{}).
 		Scopes(accounts.WithBalance).
-		Where("accounts.scope = ? AND accounts.group_id = ?", "group", groupID).
+		Where("accounts.scope = ? AND accounts.group_id = ? AND (accounts.is_shared = ? OR accounts.owner_user_id = ?)", "group", groupID, true, userID).
 		Order("accounts.created_at ASC").
 		Find(&list).Error
 	return list, err
@@ -86,15 +88,16 @@ func (r *repository) GetPersonalTransactions(userID uuid.UUID, startDate, endDat
 	return list, err
 }
 
-func (r *repository) GetGroupTransactions(groupID uuid.UUID, startDate, endDate time.Time) ([]transactions.Transactions, error) {
+func (r *repository) GetGroupTransactions(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]transactions.Transactions, error) {
 	var list []transactions.Transactions
 	err := r.db.
 		Preload("Category").
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("scope = ? AND group_id = ? AND date >= ? AND date < ? AND is_transfer = ?", "group", groupID, startDate, endDate, false).
-		Order("date DESC, created_at DESC").
+		Where("transactions.scope = ? AND transactions.group_id = ? AND transactions.date >= ? AND transactions.date < ? AND transactions.is_transfer = ?", "group", groupID, startDate, endDate, false).
+		Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), userID).
+		Order("transactions.date DESC, transactions.created_at DESC").
 		Find(&list).Error
 	return list, err
 }
@@ -108,11 +111,12 @@ func (r *repository) GetPersonalTrendMetrics(userID uuid.UUID, startDate, endDat
 	return rows, err
 }
 
-func (r *repository) GetGroupTrendMetrics(groupID uuid.UUID, startDate, endDate time.Time) ([]TrendMetricRow, error) {
+func (r *repository) GetGroupTrendMetrics(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]TrendMetricRow, error) {
 	var rows []TrendMetricRow
 	err := r.db.Table("transactions").
-		Select("date, type, total_amount").
-		Where("scope = ? AND group_id = ? AND date >= ? AND date < ? AND is_transfer = ?", "group", groupID, startDate, endDate, false).
+		Select("transactions.date, transactions.type, transactions.total_amount").
+		Where("transactions.scope = ? AND transactions.group_id = ? AND transactions.date >= ? AND transactions.date < ? AND transactions.is_transfer = ?", "group", groupID, startDate, endDate, false).
+		Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), userID).
 		Scan(&rows).Error
 	return rows, err
 }
