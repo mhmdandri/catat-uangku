@@ -1,10 +1,12 @@
 package routes
 
 import (
+	"catatan-keuangan/config"
 	"catatan-keuangan/database"
 	"catatan-keuangan/handler"
 	"catatan-keuangan/middleware"
 	"catatan-keuangan/modules/accounts"
+	"catatan-keuangan/modules/assistant"
 	"catatan-keuangan/modules/attachments"
 	"catatan-keuangan/modules/auth"
 	"catatan-keuangan/modules/categories"
@@ -51,6 +53,18 @@ func InitRoutes(r *gin.Engine) {
 	dashboardService := dashboard.NewService(dashboardRepository, accountRepository).
 		WithUserPeriodLookup(userPeriodLookup)
 	dashboardHandler := handler.NewDashboardHandler(dashboardService)
+
+	assistantClient := assistant.NewOpenAICompatClient(
+		config.Cfg.NataAIBaseURL,
+		config.Cfg.NataAIAPIKey,
+		config.Cfg.NataAIModel,
+		config.Cfg.NataAIMaxTokens,
+	)
+	assistantExecutor := assistant.NewDBToolExecutor(database.DB, dashboardService, accountRepository)
+	assistantLimiter := assistant.NewRateLimiter(config.Cfg.NataAIRateLimitPerMin)
+	assistantService := assistant.NewService(assistantClient, assistantExecutor, assistantLimiter, config.Cfg.NataAIMaxTokens)
+	assistantHandler := handler.NewAssistantHandler(assistantService)
+	sharedMailer := mailer.NewMailAPIMailer()
 	notificationRepository := notifications.NewRepository(database.DB)
 	notificationService := notifications.NewService(notificationRepository)
 	notificationHandler := handler.NewNotificationHandler(notificationService)
@@ -150,6 +164,7 @@ func InitRoutes(r *gin.Engine) {
 		v1.Use(middleware.AuthMiddleware())
 		v1.GET("/auth/me", authHandler.Me)
 		v1.GET("/dashboard/summary", dashboardHandler.GetSummary)
+		v1.POST("/assistant/chat", assistantHandler.Chat)
 		v1.GET("/reports/financial", reportHandler.GetFinancialReport)
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)
