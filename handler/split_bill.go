@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"catatan-keuangan/modules/assistant"
 	splitbills "catatan-keuangan/modules/split_bills"
 	"errors"
 	"net/http"
@@ -10,11 +11,36 @@ import (
 )
 
 type splitBillHandler struct {
-	service splitbills.Service
+	service  splitbills.Service
+	aiClient assistant.LLMClient
 }
 
 func NewSplitBillHandler(service splitbills.Service) *splitBillHandler {
 	return &splitBillHandler{service: service}
+}
+
+func (h *splitBillHandler) WithAIClient(client assistant.LLMClient) *splitBillHandler {
+	h.aiClient = client
+	return h
+}
+
+func (h *splitBillHandler) ParseReceipt(c *gin.Context) {
+	if _, ok := userIDFromContext(c); !ok {
+		return
+	}
+	var req struct {
+		OCRText string `json:"ocr_text" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Teks hasil OCR wajib diisi"})
+		return
+	}
+	parsed, err := splitbills.ParseReceiptWithAI(c.Request.Context(), h.aiClient, req.OCRText)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": parsed})
 }
 
 func (h *splitBillHandler) Create(c *gin.Context) {
@@ -132,4 +158,67 @@ func (h *splitBillHandler) Delete(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Split bill berhasil dihapus"})
+}
+
+func (h *splitBillHandler) GetSharePaymentLink(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	shareID, err := uuid.Parse(c.Param("share_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ID peserta tidak valid"})
+		return
+	}
+	token, err := h.service.GetSharePaymentLinkToken(userID, shareID)
+	if err != nil {
+		if errors.Is(err, splitbills.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, splitbills.ErrAlreadySettled) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"token": token}})
+}
+
+func (h *splitBillHandler) GetPublicShare(c *gin.Context) {
+	token := c.Param("token")
+	res, err := h.service.GetPublicShareByToken(token)
+	if err != nil {
+		if errors.Is(err, splitbills.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Link pembayaran tidak ditemukan"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memuat tagihan"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": res})
+}
+
+func (h *splitBillHandler) ConfirmPublicPayment(c *gin.Context) {
+	token := c.Param("token")
+	var req splitbills.ConfirmPaymentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Data konfirmasi pembayaran tidak valid"})
+		return
+	}
+	res, err := h.service.ConfirmPublicPayment(c.Request.Context(), token, req, h.aiClient)
+	if err != nil {
+		if errors.Is(err, splitbills.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Link pembayaran tidak ditemukan"})
+			return
+		}
+		if errors.Is(err, splitbills.ErrLinkExpired) {
+			c.JSON(http.StatusGone, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": res})
 }

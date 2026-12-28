@@ -40,3 +40,9 @@ type SettleShareRequest struct {
 	AccountID    *uuid.UUID `json:"account_id"`
 	CategoryID   *uuid.UUID `json:"category_id"`
 }
+
+type ConfirmPaymentRequest struct {
+	PaymentMethod string `json:"payment_method" binding:"required"` // "transfer" | "cash"
+	OCRText       string `json:"ocr_text"`
+	Note          string `json:"note"`
+}

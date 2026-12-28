@@ -1,8 +1,12 @@
 package splitbills
 
 import (
+	"catatan-keuangan/modules/assistant"
 	"catatan-keuangan/modules/common"
 	"catatan-keuangan/modules/transactions"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +18,33 @@ import (
 	"gorm.io/gorm"
 )
 
+func generatePaymentToken() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func formatIDR(amount float64) string {
+	rounded := int64(amount + 0.5)
+	if rounded < 0 {
+		rounded = -rounded
+	}
+	s := fmt.Sprintf("%d", rounded)
+	var b strings.Builder
+	n := len(s)
+	for i := 0; i < n; i++ {
+		if i > 0 && (n-i)%3 == 0 {
+			b.WriteByte('.')
+		}
+		b.WriteByte(s[i])
+	}
+	return "Rp" + b.String()
+}
+
 var (
 	ErrNotFound       = errors.New("split bill tidak ditemukan")
 	ErrAlreadySettled = errors.New("bagian ini sudah ditandai lunas")
+	ErrLinkExpired    = errors.New("link konfirmasi sudah kedaluwarsa atau sudah digunakan")
 )
 
 type Service interface {
@@ -26,6 +54,9 @@ type Service interface {
 	Summary(userID uuid.UUID) (SplitBillSummaryResponse, error)
 	SettleShare(userID, shareID uuid.UUID, req SettleShareRequest) (SplitBillResponse, error)
 	Delete(userID, billID uuid.UUID) error
+	GetSharePaymentLinkToken(userID, shareID uuid.UUID) (string, error)
+	GetPublicShareByToken(token string) (PublicSharePaymentResponse, error)
+	ConfirmPublicPayment(ctx context.Context, token string, req ConfirmPaymentRequest, aiClient assistant.LLMClient) (PublicSharePaymentResponse, error)
 }
 
 type service struct {
@@ -200,6 +231,11 @@ func (s *service) Create(userID uuid.UUID, req CreateSplitBillRequest) (SplitBil
 					}
 				}
 				share.GuestName = strings.TrimSpace(p.Name)
+				token := generatePaymentToken()
+				expiresAt := now.Add(7 * 24 * time.Hour)
+				share.PaymentToken = &token
+				share.PaymentTokenExpiresAt = &expiresAt
+				share.VerificationStatus = "none"
 				allPaid = false
 			}
 			if err := tx.Create(&share).Error; err != nil {
@@ -388,8 +424,9 @@ func (s *service) SettleShare(userID, shareID uuid.UUID, req SettleShareRequest)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		// Conditional update prevents double-settlement under concurrent clicks
 		updates := map[string]any{
-			"is_paid": true,
-			"paid_at": now,
+			"is_paid":             true,
+			"paid_at":             now,
+			"verification_status": "verified",
 		}
 		if receiverTxID != nil {
 			updates["receiver_transaction_id"] = *receiverTxID
@@ -431,6 +468,184 @@ func (s *service) Delete(userID, billID uuid.UUID) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *service) GetSharePaymentLinkToken(userID, shareID uuid.UUID) (string, error) {
+	var share SplitBillShare
+	if err := s.db.First(&share, "id = ?", shareID).Error; err != nil {
+		return "", ErrNotFound
+	}
+	var bill SplitBill
+	if err := s.db.First(&bill, "id = ? AND (created_by_user_id = ? OR paid_by_user_id = ?)", share.SplitBillID, userID, userID).Error; err != nil {
+		return "", ErrNotFound
+	}
+	if share.IsPaid {
+		return "", ErrAlreadySettled
+	}
+	now := time.Now().In(common.JakartaLocation())
+	needNew := share.PaymentToken == nil || strings.TrimSpace(*share.PaymentToken) == "" ||
+		share.PaymentTokenUsedAt != nil ||
+		(share.PaymentTokenExpiresAt != nil && now.After(*share.PaymentTokenExpiresAt))
+	if needNew {
+		token := generatePaymentToken()
+		exp := now.Add(7 * 24 * time.Hour)
+		if err := s.db.Model(&SplitBillShare{}).Where("id = ?", share.ID).Updates(map[string]any{
+			"payment_token":            token,
+			"payment_token_expires_at": exp,
+			"payment_token_used_at":    nil,
+			"payment_method":           "",
+			"verification_status":      "none",
+			"verification_note":        "",
+		}).Error; err != nil {
+			return "", err
+		}
+		return token, nil
+	}
+	return *share.PaymentToken, nil
+}
+
+func (s *service) GetPublicShareByToken(token string) (PublicSharePaymentResponse, error) {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return PublicSharePaymentResponse{}, ErrNotFound
+	}
+	var share SplitBillShare
+	if err := s.db.Where("payment_token = ?", tok).First(&share).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return PublicSharePaymentResponse{}, ErrNotFound
+		}
+		return PublicSharePaymentResponse{}, err
+	}
+	var bill SplitBill
+	if err := s.db.Preload("Items").First(&bill, "id = ?", share.SplitBillID).Error; err != nil {
+		return PublicSharePaymentResponse{}, ErrNotFound
+	}
+
+	userNames := s.loadUserNames([]SplitBill{bill})
+	paidByName := userNames[bill.PaidByUserID]
+	if paidByName == "" {
+		paidByName = "Pembuat"
+	}
+	participantName := strings.TrimSpace(share.GuestName)
+	if participantName == "" && share.UserID != nil {
+		participantName = userNames[*share.UserID]
+	}
+	if participantName == "" {
+		participantName = "Peserta"
+	}
+
+	personItems := make([]string, 0)
+	if bill.SplitType == "itemized" {
+		target := strings.ToLower(strings.TrimSpace(participantName))
+		for _, it := range bill.Items {
+			var assigned []string
+			_ = json.Unmarshal([]byte(it.AssignedIndices), &assigned)
+			matched := false
+			for _, n := range assigned {
+				if strings.ToLower(strings.TrimSpace(n)) == target {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				qtyLabel := ""
+				if it.Quantity > 1 {
+					qtyLabel = fmt.Sprintf("%dx ", it.Quantity)
+				}
+				sharedLabel := ""
+				if len(assigned) > 1 {
+					sharedLabel = fmt.Sprintf(" (÷%d)", len(assigned))
+				}
+				personItems = append(personItems, fmt.Sprintf("%s%s%s", qtyLabel, it.Name, sharedLabel))
+			}
+		}
+	}
+
+	now := time.Now().In(common.JakartaLocation())
+	isExpired := share.PaymentTokenExpiresAt != nil && now.After(*share.PaymentTokenExpiresAt)
+	isUsed := share.PaymentTokenUsedAt != nil
+
+	return PublicSharePaymentResponse{
+		BillTitle:          bill.Title,
+		BillDate:           bill.Date.Format("2006-01-02"),
+		BillDescription:    bill.Description,
+		PaidByName:         paidByName,
+		ParticipantName:    participantName,
+		AmountOwed:         share.AmountOwed,
+		Currency:           bill.Currency,
+		Items:              personItems,
+		IsPaid:             share.IsPaid,
+		IsExpired:          isExpired,
+		IsUsed:             isUsed,
+		ExpiresAt:          share.PaymentTokenExpiresAt,
+		PaymentMethod:      share.PaymentMethod,
+		VerificationStatus: share.VerificationStatus,
+		VerificationNote:   share.VerificationNote,
+	}, nil
+}
+
+func (s *service) ConfirmPublicPayment(ctx context.Context, token string, req ConfirmPaymentRequest, aiClient assistant.LLMClient) (PublicSharePaymentResponse, error) {
+	tok := strings.TrimSpace(token)
+	var share SplitBillShare
+	if err := s.db.Where("payment_token = ?", tok).First(&share).Error; err != nil {
+		return PublicSharePaymentResponse{}, ErrNotFound
+	}
+
+	now := time.Now().In(common.JakartaLocation())
+	if share.IsPaid || share.PaymentTokenUsedAt != nil || (share.PaymentTokenExpiresAt != nil && now.After(*share.PaymentTokenExpiresAt)) {
+		return PublicSharePaymentResponse{}, ErrLinkExpired
+	}
+
+	method := strings.ToLower(strings.TrimSpace(req.PaymentMethod))
+	if method != "transfer" && method != "cash" {
+		return PublicSharePaymentResponse{}, errors.New("metode pembayaran harus transfer atau cash")
+	}
+
+	verStatus := "pending_review"
+	verNote := strings.TrimSpace(req.Note)
+	if method == "cash" {
+		if verNote == "" {
+			verNote = "Pembayaran tunai (cash) — menunggu verifikasi pembuat split bill"
+		}
+	} else {
+		if strings.TrimSpace(req.OCRText) != "" && aiClient != nil {
+			ver, err := VerifyTransferProofWithAI(ctx, aiClient, req.OCRText, share.AmountOwed)
+			if err == nil {
+				if ver.IsMatch {
+					verStatus = "ocr_matched"
+					verNote = fmt.Sprintf("Terbaca %s (nominal sesuai). Menunggu konfirmasi akhir.", formatIDR(ver.DetectedAmount))
+				} else if ver.DetectedAmount > 0 {
+					verStatus = "ocr_mismatch"
+					verNote = fmt.Sprintf("Terbaca %s (tagihan %s). Perlu dicek manual.", formatIDR(ver.DetectedAmount), formatIDR(share.AmountOwed))
+				} else {
+					verStatus = "pending_review"
+					verNote = "Nominal bukti transfer kurang jelas terbaca. Perlu dicek manual."
+				}
+			} else {
+				verStatus = "pending_review"
+				verNote = "Bukti transfer dikirim — menunggu verifikasi manual pembuat."
+			}
+		} else if verNote == "" {
+			verNote = "Transfer dilaporkan — menunggu verifikasi pembuat split bill"
+		}
+	}
+
+	res := s.db.Model(&SplitBillShare{}).
+		Where("id = ? AND payment_token_used_at IS NULL AND is_paid = false", share.ID).
+		Updates(map[string]any{
+			"payment_token_used_at": now,
+			"payment_method":        method,
+			"verification_status":   verStatus,
+			"verification_note":     verNote,
+		})
+	if res.Error != nil {
+		return PublicSharePaymentResponse{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return PublicSharePaymentResponse{}, ErrLinkExpired
+	}
+
+	return s.GetPublicShareByToken(tok)
 }
 
 func (s *service) loadUserNames(bills []SplitBill) map[uuid.UUID]string {
@@ -499,6 +714,12 @@ func toBillResponse(b SplitBill, userNames map[uuid.UUID]string) SplitBillRespon
 			IsPaid:                sh.IsPaid,
 			PaidAt:                sh.PaidAt,
 			ReceiverTransactionID: rxTxPtr,
+			PaymentToken:          sh.PaymentToken,
+			PaymentTokenExpiresAt: sh.PaymentTokenExpiresAt,
+			PaymentTokenUsedAt:    sh.PaymentTokenUsedAt,
+			PaymentMethod:         sh.PaymentMethod,
+			VerificationStatus:    sh.VerificationStatus,
+			VerificationNote:      sh.VerificationNote,
 		})
 	}
 	sort.Slice(shares, func(i, j int) bool {

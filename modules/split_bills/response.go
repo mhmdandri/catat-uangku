@@ -12,6 +12,30 @@ type ShareResponse struct {
 	IsPaid                bool       `json:"is_paid"`
 	PaidAt                *time.Time `json:"paid_at,omitempty"`
 	ReceiverTransactionID *string    `json:"receiver_transaction_id,omitempty"`
+	PaymentToken          *string    `json:"payment_token,omitempty"`
+	PaymentTokenExpiresAt *time.Time `json:"payment_token_expires_at,omitempty"`
+	PaymentTokenUsedAt    *time.Time `json:"payment_token_used_at,omitempty"`
+	PaymentMethod         string     `json:"payment_method,omitempty"`
+	VerificationStatus    string     `json:"verification_status,omitempty"`
+	VerificationNote      string     `json:"verification_note,omitempty"`
+}
+
+type PublicSharePaymentResponse struct {
+	BillTitle       string     `json:"bill_title"`
+	BillDate        string     `json:"bill_date"`
+	BillDescription string     `json:"bill_description"`
+	PaidByName      string     `json:"paid_by_name"`
+	ParticipantName string     `json:"participant_name"`
+	AmountOwed      float64    `json:"amount_owed"`
+	Currency        string     `json:"currency"`
+	Items           []string   `json:"items"`
+	IsPaid          bool       `json:"is_paid"`
+	IsExpired       bool       `json:"is_expired"`
+	IsUsed          bool       `json:"is_used"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	PaymentMethod   string     `json:"payment_method,omitempty"`
+	VerificationStatus string  `json:"verification_status,omitempty"`
+	VerificationNote   string  `json:"verification_note,omitempty"`
 }
 
 type ItemResponse struct {

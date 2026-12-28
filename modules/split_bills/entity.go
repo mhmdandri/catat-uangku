@@ -38,6 +38,15 @@ type SplitBillShare struct {
 	IsPaid                bool       `gorm:"not null;default:false" json:"is_paid"`
 	PaidAt                *time.Time `json:"paid_at,omitempty"`
 	ReceiverTransactionID *uuid.UUID `gorm:"type:uuid" json:"receiver_transaction_id,omitempty"`
+
+	// Self-service payment confirmation link (one-time, expires after 7 days or when used)
+	PaymentToken          *string    `gorm:"type:varchar(64);uniqueIndex" json:"payment_token,omitempty"`
+	PaymentTokenExpiresAt *time.Time `json:"payment_token_expires_at,omitempty"`
+	PaymentTokenUsedAt    *time.Time `json:"payment_token_used_at,omitempty"`
+	PaymentMethod         string     `gorm:"type:varchar(20);default:''" json:"payment_method,omitempty"`        // "transfer" | "cash"
+	VerificationStatus    string     `gorm:"type:varchar(30);default:'none'" json:"verification_status,omitempty"` // "none" | "pending_review" | "ocr_matched" | "ocr_mismatch" | "verified"
+	VerificationNote      string     `gorm:"type:text" json:"verification_note,omitempty"`
+
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`
 }

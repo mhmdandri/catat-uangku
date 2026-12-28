@@ -38,6 +38,12 @@ func seedCategories(db *gorm.DB) {
 			Icon:  "TrendingUp",
 		},
 		{
+			Name:  "Split Bill",
+			Type:  "income",
+			Color: stringPtr("#06B6D4"),
+			Icon:  "ReceiptText",
+		},
+		{
 			Name:  "Kopi & Snack",
 			Type:  "expense",
 			Color: stringPtr("#F59E0B"),

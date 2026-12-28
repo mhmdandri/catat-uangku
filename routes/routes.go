@@ -104,7 +104,7 @@ func InitRoutes(r *gin.Engine) {
 		WithPeriodLookups(userPeriodLookup, groupPeriodLookup)
 	attachmentHandler := handler.NewAttachmentHandler(attachmentService, transactionService)
 	splitBillService := splitbills.NewService(database.DB, transactionService)
-	splitBillHandler := handler.NewSplitBillHandler(splitBillService)
+	splitBillHandler := handler.NewSplitBillHandler(splitBillService).WithAIClient(assistantClient)
 	refreshRepository := auth.NewRefreshRepository(database.DB)
 	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB).
 		WithPendingInvitationNotifier(notificationService)
@@ -164,6 +164,8 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/auth/google/callback", authHandler.GoogleCallback)
 		v1.GET("/auth/google/setup", authHandler.GoogleSetupInfo)
 		v1.POST("/auth/google/complete", authHandler.GoogleComplete)
+		v1.GET("/public/split-bills/pay/:token", splitBillHandler.GetPublicShare)
+		v1.POST("/public/split-bills/pay/:token/confirm", splitBillHandler.ConfirmPublicPayment)
 
 		v1.Use(middleware.AuthMiddleware())
 		v1.GET("/auth/me", authHandler.Me)
@@ -227,10 +229,12 @@ func InitRoutes(r *gin.Engine) {
 		v1.DELETE("/notifications/:id", notificationHandler.DeleteNotificationHandler)
 
 		v1.POST("/split-bills", splitBillHandler.Create)
+		v1.POST("/split-bills/parse-receipt", splitBillHandler.ParseReceipt)
 		v1.GET("/split-bills", splitBillHandler.List)
 		v1.GET("/split-bills/summary", splitBillHandler.Summary)
 		v1.GET("/split-bills/:id", splitBillHandler.GetByID)
 		v1.PUT("/split-bills/shares/:share_id/settle", splitBillHandler.SettleShare)
+		v1.POST("/split-bills/shares/:share_id/link", splitBillHandler.GetSharePaymentLink)
 		v1.DELETE("/split-bills/:id", splitBillHandler.Delete)
 	}
 }
