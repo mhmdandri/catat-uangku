@@ -64,7 +64,6 @@ func InitRoutes(r *gin.Engine) {
 	assistantLimiter := assistant.NewRateLimiter(config.Cfg.NataAIRateLimitPerMin)
 	assistantService := assistant.NewService(assistantClient, assistantExecutor, assistantLimiter, config.Cfg.NataAIMaxTokens)
 	assistantHandler := handler.NewAssistantHandler(assistantService)
-	sharedMailer := mailer.NewMailAPIMailer()
 	notificationRepository := notifications.NewRepository(database.DB)
 	notificationService := notifications.NewService(notificationRepository)
 	notificationHandler := handler.NewNotificationHandler(notificationService)
