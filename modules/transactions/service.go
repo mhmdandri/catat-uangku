@@ -42,6 +42,8 @@ type Service interface {
 	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
 	GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) (PaginatedGroupTransactionsResult, error)
+	AuthorizeAttachmentRead(userID, transactionID uuid.UUID) error
+	AuthorizeAttachmentWrite(userID, transactionID uuid.UUID) error
 }
 type Notifier interface {
 	NotifyGroupTransactionCreated(groupID, txID, actorID uuid.UUID, title, txType string, amount float64, currency string)
@@ -181,7 +183,7 @@ func (s *service) Delete(userID, ID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if err := s.ensureTransactionAccess(s.db, transaction, userID); err != nil {
+	if err := s.ensureTransactionWriteAccess(s.db, transaction, userID); err != nil {
 		return err
 	}
 	if err := s.repository.Delete(ID); err != nil {
@@ -213,7 +215,7 @@ func (s *service) Update(userID, ID uuid.UUID, transactionReq TransactionRequest
 		if err != nil {
 			return err
 		}
-		if err := s.ensureTransactionAccess(tx, existingTransaction, userID); err != nil {
+		if err := s.ensureTransactionWriteAccess(tx, existingTransaction, userID); err != nil {
 			return err
 		}
 		oldScope = existingTransaction.Scope
@@ -360,6 +362,22 @@ func (s *service) FindByID(userID, ID uuid.UUID) (Transactions, error) {
 	return transaction, err
 }
 
+func (s *service) AuthorizeAttachmentRead(userID, transactionID uuid.UUID) error {
+	transaction, err := s.repository.FindByID(transactionID)
+	if err != nil {
+		return err
+	}
+	return s.ensureTransactionAccess(s.db, transaction, userID)
+}
+
+func (s *service) AuthorizeAttachmentWrite(userID, transactionID uuid.UUID) error {
+	transaction, err := s.repository.FindByID(transactionID)
+	if err != nil {
+		return err
+	}
+	return s.ensureTransactionWriteAccess(s.db, transaction, userID)
+}
+
 func (s *service) FindAll(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
 	transactions, err := s.repository.FindAllByUserID(userID, startDate, endDate)
 	return transactions, err
@@ -380,7 +398,7 @@ func (s *service) GetTransactionByGroupID(userID, groupID uuid.UUID, startDate, 
 	if err := common.EnsureGroupMember(s.db, groupID, userID); err != nil {
 		return nil, err
 	}
-	transactions, err := s.repository.GetTransactionByGroupID(groupID, startDate, endDate)
+	transactions, err := s.repository.GetTransactionByGroupID(groupID, userID, startDate, endDate)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +441,7 @@ func (s *service) GetTransactionByGroupIDPaginated(userID, groupID uuid.UUID, st
 	}
 	page, limit = normalizePagination(page, limit)
 
-	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, startDate, endDate, txType, search, page, limit)
+	items, summary, totalItems, err := s.repository.GetTransactionByGroupIDPaginated(groupID, userID, startDate, endDate, txType, search, page, limit)
 	if err != nil {
 		return PaginatedGroupTransactionsResult{}, err
 	}
@@ -566,10 +584,36 @@ func (s *service) ensureTransactionAccess(tx *gorm.DB, transaction Transactions,
 		if transaction.GroupID == nil {
 			return common.ErrForbidden
 		}
-		return common.EnsureGroupMember(tx, *transaction.GroupID, userID)
+		if err := common.EnsureGroupMember(tx, *transaction.GroupID, userID); err != nil {
+			return err
+		}
+		// Privasi penuh M03 #3: jika transaksi terhubung ke akun grup non-shared milik orang lain, tolak akses.
+		for _, line := range transaction.TransactionLines {
+			if line.Accounts.ID != uuid.Nil &&
+				line.Accounts.Scope == "group" &&
+				!line.Accounts.IsShared &&
+				line.Accounts.OwnerUserID != userID {
+				return common.ErrForbidden
+			}
+		}
+		return nil
 	default:
 		return common.ErrForbidden
 	}
+}
+
+func (s *service) ensureTransactionWriteAccess(tx *gorm.DB, transaction Transactions, userID uuid.UUID) error {
+	if err := s.ensureTransactionAccess(tx, transaction, userID); err != nil {
+		return err
+	}
+	if transaction.Scope == "personal" {
+		return nil
+	}
+	// M03 #4: hanya pembuat transaksi, group owner, atau group admin yang boleh mengubah/menghapus transaksi grup.
+	if transaction.CreatedByUserID == userID {
+		return nil
+	}
+	return common.EnsureGroupAdmin(tx, *transaction.GroupID, userID)
 }
 
 type transferLegParams struct {

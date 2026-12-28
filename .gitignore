@@ -9,4 +9,10 @@
 *.test
 *.out
 .gocache/
-uploads/
+uploads/*
+!uploads/attachments/
+!uploads/avatars/
+uploads/attachments/*
+!uploads/attachments/.gitkeep
+uploads/avatars/*
+!uploads/avatars/.gitkeep

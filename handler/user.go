@@ -161,7 +161,7 @@ func (h *userHandler) UpdateUserHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var userRequest users.UserRequest
+	var userRequest users.UpdateUserRequest
 	if err := c.ShouldBindJSON(&userRequest); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"errors": formatValidationError(err),
@@ -222,7 +222,59 @@ func (h *userHandler) ChangePassword(c *gin.Context) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "password berhasil diubah"})
+	setAuthCookie(c, "access_token", "", -1)
+	setAuthCookie(c, "refresh_token", "", -1)
+	c.JSON(http.StatusOK, gin.H{
+		"message":        "password berhasil diubah, silakan masuk kembali",
+		"reauth_required": true,
+	})
+}
+
+func (h *userHandler) RequestEmailChange(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	var req users.RequestEmailChangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "input tidak valid"})
+		return
+	}
+	if err := h.userService.RequestEmailChange(c.Request.Context(), userID, req); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, users.ErrEmailAlreadyInUse) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "tautan konfirmasi telah dikirim ke alamat email baru Anda",
+	})
+}
+
+func (h *userHandler) ConfirmEmailChange(c *gin.Context) {
+	var req users.ConfirmEmailChangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "token tidak valid"})
+		return
+	}
+	if err := h.userService.ConfirmEmailChange(req.Token); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, users.ErrEmailAlreadyInUse) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	setAuthCookie(c, "access_token", "", -1)
+	setAuthCookie(c, "refresh_token", "", -1)
+	c.JSON(http.StatusOK, gin.H{
+		"message":         "email berhasil diperbarui, silakan masuk kembali dengan email baru Anda",
+		"reauth_required": true,
+	})
 }
 
 func formatValidationError(err error) []string {

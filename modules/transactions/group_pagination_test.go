@@ -43,10 +43,10 @@ func (r *stubPaginatedGroupRepo) GetTransactionByUserIDPaginated(_ uuid.UUID, _ 
 	r.gotLimit = limit
 	return r.items, r.summary, r.total, nil
 }
-func (r *stubPaginatedGroupRepo) GetTransactionByGroupID(uuid.UUID, time.Time, time.Time) ([]Transactions, error) {
+func (r *stubPaginatedGroupRepo) GetTransactionByGroupID(uuid.UUID, uuid.UUID, time.Time, time.Time) ([]Transactions, error) {
 	return nil, nil
 }
-func (r *stubPaginatedGroupRepo) GetTransactionByGroupIDPaginated(_ uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *stubPaginatedGroupRepo) GetTransactionByGroupIDPaginated(_ uuid.UUID, _ uuid.UUID, _ time.Time, _ time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
 	r.gotType = txType
 	r.gotSearch = search
 	r.gotPage = page

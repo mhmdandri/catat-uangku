@@ -32,13 +32,13 @@ type stubReportRepo struct {
 func (r *stubReportRepo) CountPersonalTransactions(uuid.UUID) (int64, error) {
 	return r.personalCount, nil
 }
-func (r *stubReportRepo) CountGroupTransactions([]uuid.UUID) (int64, error) {
+func (r *stubReportRepo) CountGroupTransactions([]uuid.UUID, uuid.UUID) (int64, error) {
 	return r.groupCount, nil
 }
 func (r *stubReportRepo) GetPersonalAccounts(uuid.UUID) ([]accounts.Account, error) {
 	return r.personalAccs, nil
 }
-func (r *stubReportRepo) GetGroupAccounts(groupID uuid.UUID) ([]accounts.Account, error) {
+func (r *stubReportRepo) GetGroupAccounts(groupID, _ uuid.UUID) ([]accounts.Account, error) {
 	return r.groupAccs[groupID], nil
 }
 func (r *stubReportRepo) GetPersonalTransactions(_ uuid.UUID, start, end time.Time) ([]transactions.Transactions, error) {
@@ -46,7 +46,7 @@ func (r *stubReportRepo) GetPersonalTransactions(_ uuid.UUID, start, end time.Ti
 	r.gotPersonalEnd = end
 	return r.personalTxs, nil
 }
-func (r *stubReportRepo) GetGroupTransactions(groupID uuid.UUID, start, end time.Time) ([]transactions.Transactions, error) {
+func (r *stubReportRepo) GetGroupTransactions(groupID, _ uuid.UUID, start, end time.Time) ([]transactions.Transactions, error) {
 	if r.gotGroupStart == nil {
 		r.gotGroupStart = make(map[uuid.UUID]time.Time)
 	}
@@ -60,7 +60,7 @@ func (r *stubReportRepo) GetGroupTransactions(groupID uuid.UUID, start, end time
 func (r *stubReportRepo) GetPersonalTrendMetrics(uuid.UUID, time.Time, time.Time) ([]TrendMetricRow, error) {
 	return r.personalTrends, nil
 }
-func (r *stubReportRepo) GetGroupTrendMetrics(groupID uuid.UUID, _, _ time.Time) ([]TrendMetricRow, error) {
+func (r *stubReportRepo) GetGroupTrendMetrics(groupID, _ uuid.UUID, _, _ time.Time) ([]TrendMetricRow, error) {
 	return r.groupTrends[groupID], nil
 }
 

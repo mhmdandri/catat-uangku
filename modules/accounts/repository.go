@@ -50,8 +50,10 @@ func (r *repository) FindByUserID(userID uuid.UUID) ([]Account, error) {
 	err := r.db.Model(&Account{}).
 		Scopes(WithBalance).
 		Joins("LEFT JOIN group_members gm ON gm.group_id = accounts.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
-		Where("accounts.owner_user_id = ?", userID).
-		Or("gm.user_id IS NOT NULL AND accounts.scope = ? AND accounts.is_shared = ?", "group", true).
+		Where(
+			"(accounts.scope = ? AND accounts.owner_user_id = ?) OR (accounts.scope = ? AND gm.user_id IS NOT NULL AND (accounts.is_shared = ? OR accounts.owner_user_id = ?))",
+			"personal", userID, "group", true, userID,
+		).
 		Order("accounts.created_at ASC").
 		Find(&accounts).Error
 	return accounts, err

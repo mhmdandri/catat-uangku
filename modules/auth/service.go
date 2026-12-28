@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,7 +29,16 @@ const (
 	defaultGoogleUserInfoURL     = "https://www.googleapis.com/oauth2/v2/userinfo"
 	emailVerificationTokenTTL    = 24 * time.Hour
 	emailVerificationResendDelay = 60 * time.Second
+	defaultRefreshGraceWindow    = 10 * time.Second
+	maxRefreshGraceCacheEntries  = 4096
 )
+
+type graceRotationEntry struct {
+	rawNewToken string
+	expiresAt   time.Time
+	userID      uuid.UUID
+	cachedUntil time.Time
+}
 
 var (
 	ErrGoogleOAuthNotConfigured    = errors.New("konfigurasi Google OAuth belum lengkap")
@@ -68,6 +78,10 @@ type service struct {
 	googleConfig              *oauth2.Config
 	googleUserInfoURL         string
 	db                        *gorm.DB
+	refreshGraceWindow        time.Duration
+	refreshMu                 sync.Mutex
+	refreshGraceCache         map[string]graceRotationEntry
+	refreshInFlight           map[string]*sync.Mutex
 }
 type googleUserInfo struct {
 	ID            string `json:"id"`
@@ -108,6 +122,9 @@ func NewService(userRepository users.Repository, refreshRepository RefreshReposi
 		db:                     db,
 		googleConfig:           oauthCfg,
 		googleUserInfoURL:      defaultGoogleUserInfoURL,
+		refreshGraceWindow:     defaultRefreshGraceWindow,
+		refreshGraceCache:      make(map[string]graceRotationEntry),
+		refreshInFlight:        make(map[string]*sync.Mutex),
 	}
 }
 
@@ -356,7 +373,15 @@ func (s *service) issueAuthTokens(userID uuid.UUID, remember bool) (string, stri
 	}
 	expires := time.Now().Add(lifespan)
 
-	if _, err := s.refreshRepository.Create(RefreshToken{UserID: userID, Token: hashRefresh, ExpiresAt: expires}); err != nil {
+	tokenID := uuid.New()
+	familyID := tokenID
+	if _, err := s.refreshRepository.Create(RefreshToken{
+		ID:        tokenID,
+		UserID:    userID,
+		FamilyID:  &familyID,
+		Token:     hashRefresh,
+		ExpiresAt: expires,
+	}); err != nil {
 		return "", "", err
 	}
 
@@ -433,14 +458,106 @@ func hashRaw(raw string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func (s *service) lockRefreshHash(hash string) func() {
+	s.refreshMu.Lock()
+	if s.refreshInFlight == nil {
+		s.refreshInFlight = make(map[string]*sync.Mutex)
+	}
+	m, ok := s.refreshInFlight[hash]
+	if !ok {
+		if len(s.refreshInFlight) >= maxRefreshGraceCacheEntries {
+			s.refreshInFlight = make(map[string]*sync.Mutex)
+		}
+		m = &sync.Mutex{}
+		s.refreshInFlight[hash] = m
+	}
+	s.refreshMu.Unlock()
+
+	m.Lock()
+	return m.Unlock
+}
+
+func (s *service) getGraceRotation(oldHash string) (graceRotationEntry, bool) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if s.refreshGraceCache == nil {
+		return graceRotationEntry{}, false
+	}
+	entry, ok := s.refreshGraceCache[oldHash]
+	if !ok {
+		return graceRotationEntry{}, false
+	}
+	if time.Now().After(entry.cachedUntil) {
+		delete(s.refreshGraceCache, oldHash)
+		return graceRotationEntry{}, false
+	}
+	return entry, true
+}
+
+func (s *service) putGraceRotation(oldHash string, entry graceRotationEntry) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if s.refreshGraceCache == nil {
+		s.refreshGraceCache = make(map[string]graceRotationEntry)
+	}
+	now := time.Now()
+	if len(s.refreshGraceCache) >= maxRefreshGraceCacheEntries {
+		for k, v := range s.refreshGraceCache {
+			if now.After(v.cachedUntil) {
+				delete(s.refreshGraceCache, k)
+			}
+		}
+		if len(s.refreshGraceCache) >= maxRefreshGraceCacheEntries {
+			s.refreshGraceCache = make(map[string]graceRotationEntry)
+		}
+	}
+	s.refreshGraceCache[oldHash] = entry
+}
+
 func (s *service) Refresh(raw string) (string, string, time.Time, users.User, error) {
-	hash := hashRaw(raw)
-	rt, err := s.refreshRepository.FindValidByHash(hash)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", time.Time{}, users.User{}, ErrInvalidRefreshToken
+	}
+
+	oldHash := hashRaw(trimmed)
+	unlock := s.lockRefreshHash(oldHash)
+	defer unlock()
+
+	graceWindow := s.refreshGraceWindow
+	if graceWindow == 0 {
+		graceWindow = defaultRefreshGraceWindow
+	}
+
+	newRaw, newHash, err := generateRefresh()
+	if err != nil {
+		return "", "", time.Time{}, users.User{}, errors.New("gagal membuat refresh token baru")
+	}
+
+	rot, err := s.refreshRepository.Rotate(oldHash, newHash, graceWindow)
 	if err != nil {
 		return "", "", time.Time{}, users.User{}, err
 	}
 
-	user, err := s.userRepository.FindByID(rt.UserID)
+	effectiveRaw := newRaw
+	effectiveExp := rot.ExpiresAt
+	if rot.UsedGrace {
+		cached, ok := s.getGraceRotation(oldHash)
+		if !ok || cached.rawNewToken == "" {
+			return "", "", time.Time{}, users.User{}, ErrInvalidRefreshToken
+		}
+		effectiveRaw = cached.rawNewToken
+		effectiveExp = cached.expiresAt
+	} else {
+		s.putGraceRotation(oldHash, graceRotationEntry{
+			rawNewToken: newRaw,
+			expiresAt:   rot.ExpiresAt,
+			userID:      rot.UserID,
+			cachedUntil: time.Now().Add(graceWindow),
+		})
+	}
+
+	user, err := s.userRepository.FindByID(rot.UserID)
 	if err != nil {
 		return "", "", time.Time{}, users.User{}, err
 	}
@@ -450,7 +567,7 @@ func (s *service) Refresh(raw string) (string, string, time.Time, users.User, er
 		return "", "", time.Time{}, users.User{}, errors.New("gagal membuat access token")
 	}
 
-	return access, raw, rt.ExpiresAt, user, nil
+	return access, effectiveRaw, effectiveExp, user, nil
 }
 
 func (s *service) Me(userID uuid.UUID) (MeResponse, error) {
@@ -689,7 +806,7 @@ func (s *service) buildSummary(userID uuid.UUID, createdAt time.Time) (MeSummary
 func (s *service) countTransactions(userID uuid.UUID) (int64, error) {
 	var total int64
 	if err := s.db.Table("transactions").
-		Where("created_by_user_id = ?", userID).
+		Where(common.SQLUserVisibleTransactionScope("transactions"), userID, userID, userID).
 		Count(&total).Error; err != nil {
 		return 0, err
 	}
@@ -700,8 +817,10 @@ func (s *service) countAccounts(userID uuid.UUID) (int64, error) {
 	var total int64
 	if err := s.db.Table("accounts").
 		Joins("LEFT JOIN group_members gm ON gm.group_id = accounts.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
-		Where("accounts.owner_user_id = ?", userID).
-		Or("gm.user_id IS NOT NULL AND accounts.scope = ? AND accounts.is_shared = ?", "group", true).
+		Where(
+			"(accounts.scope = ? AND accounts.owner_user_id = ?) OR (accounts.scope = ? AND gm.user_id IS NOT NULL AND (accounts.is_shared = ? OR accounts.owner_user_id = ?))",
+			"personal", userID, "group", true, userID,
+		).
 		Count(&total).Error; err != nil {
 		return 0, err
 	}

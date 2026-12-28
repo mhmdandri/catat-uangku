@@ -371,13 +371,19 @@ func (h *authHandler) RefreshToken(c *gin.Context) {
 	if decodeErr == nil {
 		rt = decoded
 	}
-	access, _, _, _, err := h.authService.Refresh(rt)
+	access, newRefresh, expiresAt, _, err := h.authService.Refresh(rt)
 	if err != nil {
 		setAuthCookie(c, "access_token", "", -1)
 		setAuthCookie(c, "refresh_token", "", -1)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesi berakhir, silakan masuk kembali"})
 		return
 	}
+
+	remaining := int(time.Until(expiresAt).Seconds())
+	if remaining < 1 {
+		remaining = 1
+	}
+	setAuthCookie(c, "refresh_token", newRefresh, remaining)
 
 	c.JSON(http.StatusOK, gin.H{"access_token": access})
 }

@@ -1,6 +1,7 @@
 package transactions
 
 import (
+	"catatan-keuangan/modules/common"
 	"strings"
 	"time"
 
@@ -17,8 +18,8 @@ type Repository interface {
 	GetTransactionByAccountID(accountID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserID(userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
 	GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
-	GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
-	GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
+	GetTransactionByGroupID(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error)
+	GetTransactionByGroupIDPaginated(groupID, userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error)
 }
 
 type repository struct {
@@ -55,6 +56,7 @@ func (r *repository) FindAllByUserID(userID uuid.UUID, startDate, endDate time.T
 		Joins("LEFT JOIN group_members gm ON gm.group_id = transactions.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
 		Where("transactions.date >= ? AND transactions.date < ?", startDate, endDate).
 		Where("(transactions.scope = ? AND transactions.created_by_user_id = ?) OR (transactions.scope = ? AND gm.user_id IS NOT NULL)", "personal", userID, "group").
+		Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), userID).
 		Order("transactions.created_at DESC").
 		Find(&transactions).Error
 	return transactions, err
@@ -83,30 +85,31 @@ func (r *repository) GetTransactionByAccountID(accountID uuid.UUID, startDate, e
 	return transactions, err
 }
 
-func (r *repository) GetTransactionByGroupID(groupID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
+func (r *repository) GetTransactionByGroupID(groupID, userID uuid.UUID, startDate, endDate time.Time) ([]Transactions, error) {
 	var transactions []Transactions
 	err := r.db.
 		Preload("Category").
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("group_id = ? AND date >= ? AND date < ?", groupID, startDate, endDate).
-		Order("created_at DESC").
+		Where("transactions.group_id = ? AND transactions.date >= ? AND transactions.date < ?", groupID, startDate, endDate).
+		Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), userID).
+		Order("transactions.created_at DESC").
 		Find(&transactions).Error
 	return transactions, err
 }
 
-func (r *repository) GetTransactionByGroupIDPaginated(groupID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	return r.getScopedTransactionsPaginated("group_id", groupID, startDate, endDate, txType, "", search, page, limit)
+func (r *repository) GetTransactionByGroupIDPaginated(groupID, userID uuid.UUID, startDate, endDate time.Time, txType, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+	return r.getScopedTransactionsPaginated("group_id", groupID, userID, startDate, endDate, txType, "", search, page, limit)
 }
 
 func (r *repository) GetTransactionByUserIDPaginated(userID uuid.UUID, startDate, endDate time.Time, txType, scope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
-	return r.getScopedTransactionsPaginated("created_by_user_id", userID, startDate, endDate, txType, scope, search, page, limit)
+	return r.getScopedTransactionsPaginated("created_by_user_id", userID, userID, startDate, endDate, txType, scope, search, page, limit)
 }
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uuid.UUID, startDate, endDate time.Time, txType, txScope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
+func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID, viewerUserID uuid.UUID, startDate, endDate time.Time, txType, txScope, search string, page, limit int) ([]Transactions, TransactionSummary, int64, error) {
 	type summaryRow struct {
 		Type        string
 		Count       int64
@@ -114,13 +117,20 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	}
 	var summaryRows []summaryRow
 	summaryQuery := r.db.Model(&Transactions{}).
-		Select("type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN type = 'expense' THEN ABS(total_amount) ELSE total_amount END), 0) AS total_amount").
-		Where(scopeCol+" = ? AND date >= ? AND date < ? AND is_transfer = ?", scopeID, startDate, endDate, false)
+		Select("transactions.type, COUNT(*) AS count, COALESCE(SUM(CASE WHEN transactions.type = 'expense' THEN ABS(transactions.total_amount) ELSE transactions.total_amount END), 0) AS total_amount").
+		Where("transactions.date >= ? AND transactions.date < ? AND transactions.is_transfer = ?", startDate, endDate, false)
+	if scopeCol == "group_id" {
+		summaryQuery = summaryQuery.
+			Where("transactions.group_id = ?", scopeID).
+			Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), viewerUserID)
+	} else {
+		summaryQuery = summaryQuery.Where(common.SQLUserVisibleTransactionScope("transactions"), viewerUserID, viewerUserID, viewerUserID)
+	}
 	if txScope == "personal" || txScope == "group" {
-		summaryQuery = summaryQuery.Where("scope = ?", txScope)
+		summaryQuery = summaryQuery.Where("transactions.scope = ?", txScope)
 	}
 	if err := summaryQuery.
-		Group("type").
+		Group("transactions.type").
 		Scan(&summaryRows).Error; err != nil {
 		return nil, TransactionSummary{}, 0, err
 	}
@@ -141,7 +151,14 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 	categoryQuery := r.db.Table("transactions t").
 		Select("c.id AS category_id, c.name AS name, COALESCE(NULLIF(c.color, ''), '#6B7280') AS color, COALESCE(NULLIF(c.icon, ''), 'Circle') AS icon, COALESCE(SUM(ABS(t.total_amount)), 0) AS amount").
 		Joins("JOIN categories c ON c.id = t.category_id").
-		Where("t."+scopeCol+" = ? AND t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", scopeID, "expense", startDate, endDate, false)
+		Where("t.type = ? AND t.date >= ? AND t.date < ? AND t.is_transfer = ?", "expense", startDate, endDate, false)
+	if scopeCol == "group_id" {
+		categoryQuery = categoryQuery.
+			Where("t.group_id = ?", scopeID).
+			Where(common.SQLNotUsingOtherPrivateGroupAccount("t"), viewerUserID)
+	} else {
+		categoryQuery = categoryQuery.Where(common.SQLUserVisibleTransactionScope("t"), viewerUserID, viewerUserID, viewerUserID)
+	}
 	if txScope == "personal" || txScope == "group" {
 		categoryQuery = categoryQuery.Where("t.scope = ?", txScope)
 	}
@@ -155,12 +172,19 @@ func (r *repository) getScopedTransactionsPaginated(scopeCol string, scopeID uui
 
 	// List query: include transfers so they remain visible in transaction history.
 	dataQuery := r.db.Model(&Transactions{}).
-		Where(scopeCol+" = ? AND date >= ? AND date < ?", scopeID, startDate, endDate)
+		Where("transactions.date >= ? AND transactions.date < ?", startDate, endDate)
+	if scopeCol == "group_id" {
+		dataQuery = dataQuery.
+			Where("transactions.group_id = ?", scopeID).
+			Where(common.SQLNotUsingOtherPrivateGroupAccount("transactions"), viewerUserID)
+	} else {
+		dataQuery = dataQuery.Where(common.SQLUserVisibleTransactionScope("transactions"), viewerUserID, viewerUserID, viewerUserID)
+	}
 	if txType == "income" || txType == "expense" {
-		dataQuery = dataQuery.Where("type = ?", txType)
+		dataQuery = dataQuery.Where("transactions.type = ?", txType)
 	}
 	if txScope == "personal" || txScope == "group" {
-		dataQuery = dataQuery.Where("scope = ?", txScope)
+		dataQuery = dataQuery.Where("transactions.scope = ?", txScope)
 	}
 
 	trimmedSearch := strings.TrimSpace(search)
@@ -208,8 +232,9 @@ func (r *repository) GetTransactionByUserID(userID uuid.UUID, startDate, endDate
 		Preload("TransactionLines").
 		Preload("TransactionLines.Accounts").
 		Preload("Attachments").
-		Where("created_by_user_id = ? AND date >= ? AND date < ?", userID, startDate, endDate).
-		Order("created_at DESC").
+		Where("transactions.date >= ? AND transactions.date < ?", startDate, endDate).
+		Where(common.SQLUserVisibleTransactionScope("transactions"), userID, userID, userID).
+		Order("transactions.created_at DESC").
 		Find(&transactions).Error
 	return transactions, err
 }

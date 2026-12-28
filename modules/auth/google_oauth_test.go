@@ -95,7 +95,12 @@ func (r *memRefreshRepo) Create(rt RefreshToken) (RefreshToken, error) {
 	r.tokens = append(r.tokens, rt)
 	return rt, nil
 }
-func (r *memRefreshRepo) Revoke(uuid.UUID) error { return nil }
+func (r *memRefreshRepo) Revoke(uuid.UUID) error            { return nil }
+func (r *memRefreshRepo) RevokeAllByUserID(uuid.UUID) error { return nil }
+func (r *memRefreshRepo) RevokeFamily(uuid.UUID) error      { return nil }
+func (r *memRefreshRepo) Rotate(string, string, time.Duration) (RotateResult, error) {
+	return RotateResult{}, ErrInvalidRefreshToken
+}
 func (r *memRefreshRepo) FindValidByHash(hash string) (RefreshToken, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

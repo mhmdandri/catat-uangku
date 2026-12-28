@@ -1,6 +1,10 @@
 package attachments
 
-import "github.com/google/uuid"
+import (
+	"fmt"
+
+	"github.com/google/uuid"
+)
 
 type AttachmentResponse struct {
 	ID            uuid.UUID `json:"id"`
@@ -15,7 +19,7 @@ func FormatAttachmentResponse(att Attachment) AttachmentResponse {
 		ID:            att.ID,
 		TransactionID: att.TransactionID,
 		FileName:      att.FileName,
-		FileURL:       att.FilePath,
+		FileURL:       fmt.Sprintf("/api/v1/attachments/%s", att.ID.String()),
 		UploadedAt:    att.UploadedAt.Format("2006-01-02 15:04:05"),
 	}
 }
