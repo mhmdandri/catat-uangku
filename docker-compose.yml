@@ -10,8 +10,8 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     tmpfs:
-      - /run/postgresql:rw,noexec,nosuid,size=32m
-      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/postgresql:rw,noexec,nosuid,mode=1777,size=32m
+      - /tmp:rw,noexec,nosuid,mode=1777,size=64m
     shm_size: ${DB_SHM_SIZE:-256m}
     mem_limit: ${DB_MEM_LIMIT:-1g}
     cpus: ${DB_CPU_LIMIT:-1.0}
@@ -81,7 +81,7 @@ services:
     volumes:
       - uploads_data:/app/uploads
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=64m
+      - /tmp:rw,noexec,nosuid,mode=1777,size=64m
     read_only: true
     mem_limit: ${BACKEND_MEM_LIMIT:-512m}
     cpus: ${BACKEND_CPU_LIMIT:-1.0}
