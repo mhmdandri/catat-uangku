@@ -3,6 +3,9 @@ package assistant
 type AssistantAction struct {
 	Type          string  `json:"type"` // "create_transaction" | "create_transfer"
 	TxType        string  `json:"tx_type,omitempty"`
+	Scope         string  `json:"scope,omitempty"` // "personal" | "group"
+	GroupID       *string `json:"group_id,omitempty"`
+	GroupName     string  `json:"group_name,omitempty"`
 	Title         string  `json:"title"`
 	Amount        float64 `json:"amount"`
 	CategoryID    *string `json:"category_id,omitempty"`

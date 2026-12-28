@@ -55,6 +55,15 @@ func AssistantToolDefinitions() []ToolDefinition {
 							"enum":        []string{"income", "expense"},
 							"description": "Filter tipe transaksi (income atau expense).",
 						},
+						"scope": map[string]any{
+							"type":        "string",
+							"enum":        []string{"personal", "group", "all"},
+							"description": "Scope data (default personal; gunakan group atau all untuk melihat transaksi grup).",
+						},
+						"group_id": map[string]any{
+							"type":        "string",
+							"description": "UUID grup jika ingin filter ke satu grup tertentu (opsional).",
+						},
 					},
 				},
 			},
@@ -63,7 +72,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			Type: "function",
 			Function: ToolFunctionSchema{
 				Name:        "search_transactions",
-				Description: "Mencari transaksi milik pengguna berdasarkan kata kunci pada judul atau deskripsi, kategori, rekening, tipe, atau rentang tanggal.",
+				Description: "Mencari transaksi milik pengguna (pribadi maupun grup aktif) berdasarkan kata kunci pada judul atau deskripsi, kategori, rekening, tipe, scope, atau rentang tanggal.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -102,6 +111,15 @@ func AssistantToolDefinitions() []ToolDefinition {
 							"type":        "boolean",
 							"description": "Sertakan transaksi transfer antar rekening (default true).",
 						},
+						"scope": map[string]any{
+							"type":        "string",
+							"enum":        []string{"personal", "group", "all"},
+							"description": "Scope transaksi (default personal; gunakan group atau all untuk membaca transaksi grup).",
+						},
+						"group_id": map[string]any{
+							"type":        "string",
+							"description": "UUID grup jika ingin mencari di dalam satu grup tertentu (opsional).",
+						},
 					},
 				},
 			},
@@ -109,8 +127,19 @@ func AssistantToolDefinitions() []ToolDefinition {
 		{
 			Type: "function",
 			Function: ToolFunctionSchema{
+				Name:        "list_groups",
+				Description: "Mengambil daftar grup aktif yang diikuti pengguna beserta nama anggota grupnya.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ToolFunctionSchema{
 				Name:        "list_accounts",
-				Description: "Mengambil daftar rekening milik pengguna beserta saldo saat ini.",
+				Description: "Mengambil daftar rekening pribadi dan rekening grup shared milik pengguna beserta saldo, scope, dan nama grupnya.",
 				Parameters: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{},
@@ -121,7 +150,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			Type: "function",
 			Function: ToolFunctionSchema{
 				Name:        "list_categories",
-				Description: "Mengambil daftar kategori pribadi milik pengguna.",
+				Description: "Mengambil daftar kategori pribadi (atau kategori grup jika group_id diisi).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -129,6 +158,10 @@ func AssistantToolDefinitions() []ToolDefinition {
 							"type":        "string",
 							"enum":        []string{"income", "expense"},
 							"description": "Filter tipe kategori (income atau expense).",
+						},
+						"group_id": map[string]any{
+							"type":        "string",
+							"description": "UUID grup opsional untuk memuat kategori grup tersebut.",
 						},
 					},
 				},
@@ -146,6 +179,15 @@ func AssistantToolDefinitions() []ToolDefinition {
 							"type":        "string",
 							"enum":        []string{"income", "expense"},
 							"description": "Tipe transaksi.",
+						},
+						"scope": map[string]any{
+							"type":        "string",
+							"enum":        []string{"personal", "group"},
+							"description": "Scope transaksi (default personal; gunakan group jika memakai rekening grup / transaksi grup).",
+						},
+						"group_id": map[string]any{
+							"type":        []string{"string", "null"},
+							"description": "UUID grup dari list_groups jika scope bernilai group.",
 						},
 						"title": map[string]any{
 							"type":        "string",
@@ -180,7 +222,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			Type: "function",
 			Function: ToolFunctionSchema{
 				Name:        "propose_transfer",
-				Description: "Menyiapkan draf transfer HANYA antar DUA rekening milik pengguna sendiri (yang keduanya ada di list_accounts). Jangan gunakan untuk transfer/kirim uang ke orang lain, teman, atau merchant — gunakan propose_transaction (expense) untuk itu.",
+				Description: "Menyiapkan draf transfer antar DUA rekening yang ada di list_accounts (baik antar rekening pribadi maupun setor dari rekening pribadi ke rekening grup shared). Jangan gunakan untuk kirim uang ke orang lain/merchant — gunakan propose_transaction (expense).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -273,6 +315,9 @@ func (e *DBToolExecutor) Execute(ctx context.Context, userID uuid.UUID, call Too
 		return mustJSON(res), nil, err
 	case "search_transactions":
 		res, err := e.searchTransactions(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(res), nil, err
+	case "list_groups":
+		res, err := e.listGroups(toolCtx, userID)
 		return mustJSON(res), nil, err
 	case "list_accounts":
 		res, err := e.listAccounts(toolCtx, userID)
@@ -374,11 +419,68 @@ func roundOneDecimal(v float64) float64 {
 	return float64(int(v*10+0.5)) / 10
 }
 
+func (e *DBToolExecutor) isActiveGroupMember(ctx context.Context, userID, groupID uuid.UUID) (bool, string) {
+	var row struct {
+		Name string
+	}
+	err := e.db.WithContext(ctx).
+		Table("group_members gm").
+		Select("g.name").
+		Joins("JOIN groups g ON g.id = gm.group_id").
+		Where("gm.user_id = ? AND gm.group_id = ? AND gm.is_active = true", userID, groupID).
+		Scan(&row).Error
+	if err != nil || row.Name == "" {
+		return false, ""
+	}
+	return true, row.Name
+}
+
+func (e *DBToolExecutor) listGroups(ctx context.Context, userID uuid.UUID) (map[string]any, error) {
+	type groupRow struct {
+		ID   string
+		Name string
+		Type string
+	}
+	var groups []groupRow
+	err := e.db.WithContext(ctx).
+		Table("groups g").
+		Select("g.id, g.name, g.type").
+		Joins("JOIN group_members gm ON gm.group_id = g.id").
+		Where("gm.user_id = ? AND gm.is_active = true", userID).
+		Order("g.created_at ASC").
+		Scan(&groups).Error
+	if err != nil {
+		return map[string]any{"error": "gagal mengambil daftar grup"}, nil
+	}
+
+	items := make([]map[string]any, 0, len(groups))
+	for _, g := range groups {
+		var memberNames []string
+		e.db.WithContext(ctx).
+			Table("group_members gm").
+			Select("u.name").
+			Joins("JOIN users u ON u.id = gm.user_id").
+			Where("gm.group_id = ? AND gm.is_active = true", g.ID).
+			Order("gm.joined_at ASC").
+			Scan(&memberNames)
+		items = append(items, map[string]any{
+			"id":           g.ID,
+			"name":         g.Name,
+			"type":         g.Type,
+			"member_count": len(memberNames),
+			"members":      memberNames,
+		})
+	}
+	return map[string]any{"groups": items}, nil
+}
+
 func (e *DBToolExecutor) getCategoryBreakdown(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
 	var args struct {
 		StartDate string `json:"start_date"`
 		EndDate   string `json:"end_date"`
 		Type      string `json:"type"`
+		Scope     string `json:"scope"`
+		GroupID   string `json:"group_id"`
 	}
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 
@@ -387,11 +489,38 @@ func (e *DBToolExecutor) getCategoryBreakdown(ctx context.Context, userID uuid.U
 		txType = "expense"
 	}
 
+	scope := strings.ToLower(strings.TrimSpace(args.Scope))
+	if scope != "group" && scope != "all" {
+		scope = "personal"
+	}
+
 	query := e.db.WithContext(ctx).
 		Table("transactions t").
 		Select("c.id AS category_id, c.name AS category_name, COALESCE(SUM(t.total_amount), 0) AS total, COUNT(t.id) AS count").
 		Joins("JOIN categories c ON c.id = t.category_id").
-		Where("t.created_by_user_id = ? AND t.scope = ? AND t.is_transfer = false AND t.type = ?", userID, "personal", txType)
+		Where("t.is_transfer = false AND t.type = ?", txType)
+
+	if gidStr := strings.TrimSpace(args.GroupID); gidStr != "" {
+		gid, err := uuid.Parse(gidStr)
+		if err != nil {
+			return map[string]any{"error": "group_id tidak valid"}, nil
+		}
+		if ok, _ := e.isActiveGroupMember(ctx, userID, gid); !ok {
+			return map[string]any{"error": "kamu bukan anggota grup ini"}, nil
+		}
+		query = query.Where("t.scope = ? AND t.group_id = ?", "group", gid)
+	} else {
+		switch scope {
+		case "group":
+			query = query.Joins("JOIN group_members gm ON gm.group_id = t.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
+				Where("t.scope = ?", "group")
+		case "all":
+			query = query.Joins("LEFT JOIN group_members gm ON gm.group_id = t.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
+				Where("(t.scope = ? AND t.created_by_user_id = ?) OR (t.scope = ? AND gm.user_id IS NOT NULL)", "personal", userID, "group")
+		default:
+			query = query.Where("t.created_by_user_id = ? AND t.scope = ?", userID, "personal")
+		}
+	}
 
 	if start, ok := parseISODate(args.StartDate); ok {
 		query = query.Where("t.date >= ?", start)
@@ -424,6 +553,7 @@ func (e *DBToolExecutor) getCategoryBreakdown(ctx context.Context, userID uuid.U
 
 	return map[string]any{
 		"type":        txType,
+		"scope":       scope,
 		"grand_total": grandTotal,
 		"items":       rows,
 	}, nil
@@ -439,12 +569,19 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 		EndDate          string `json:"end_date"`
 		Limit            int    `json:"limit"`
 		IncludeTransfers *bool  `json:"include_transfers"`
+		Scope            string `json:"scope"`
+		GroupID          string `json:"group_id"`
 	}
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 
 	includeTransfers := true
 	if args.IncludeTransfers != nil {
 		includeTransfers = *args.IncludeTransfers
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(args.Scope))
+	if scope != "group" && scope != "all" {
+		scope = "personal"
 	}
 
 	limit := args.Limit
@@ -457,11 +594,33 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 
 	q := e.db.WithContext(ctx).
 		Table("transactions t").
-		Select(`t.id, t.date, t.type, t.title, COALESCE(t.description, '') AS description, t.total_amount AS amount, t.is_transfer,
+		Select(`t.id, t.date, t.type, t.scope, COALESCE(g.name, '') AS group_name, t.title, COALESCE(t.description, '') AS description, t.total_amount AS amount, t.is_transfer,
 			c.name AS category,
 			COALESCE((SELECT a.name FROM transaction_lines tl JOIN accounts a ON a.id = tl.account_id WHERE tl.transaction_id = t.id LIMIT 1), '') AS account`).
 		Joins("LEFT JOIN categories c ON c.id = t.category_id").
-		Where("t.created_by_user_id = ? AND t.scope = ?", userID, "personal")
+		Joins("LEFT JOIN groups g ON g.id = t.group_id")
+
+	if gidStr := strings.TrimSpace(args.GroupID); gidStr != "" {
+		gid, err := uuid.Parse(gidStr)
+		if err != nil {
+			return map[string]any{"error": "group_id tidak valid"}, nil
+		}
+		if ok, _ := e.isActiveGroupMember(ctx, userID, gid); !ok {
+			return map[string]any{"error": "kamu bukan anggota grup ini"}, nil
+		}
+		q = q.Where("t.scope = ? AND t.group_id = ?", "group", gid)
+	} else {
+		switch scope {
+		case "group":
+			q = q.Joins("JOIN group_members gm ON gm.group_id = t.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
+				Where("t.scope = ?", "group")
+		case "all":
+			q = q.Joins("LEFT JOIN group_members gm ON gm.group_id = t.group_id AND gm.user_id = ? AND gm.is_active = true", userID).
+				Where("(t.scope = ? AND t.created_by_user_id = ?) OR (t.scope = ? AND gm.user_id IS NOT NULL)", "personal", userID, "group")
+		default:
+			q = q.Where("t.created_by_user_id = ? AND t.scope = ?", userID, "personal")
+		}
+	}
 
 	if !includeTransfers {
 		q = q.Where("t.is_transfer = false")
@@ -491,6 +650,8 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 		ID          string    `json:"id"`
 		Date        time.Time `json:"date"`
 		Type        string    `json:"type"`
+		Scope       string    `json:"scope"`
+		GroupName   string    `json:"group_name"`
 		Title       string    `json:"title"`
 		Description string    `json:"description"`
 		Amount      float64   `json:"amount"`
@@ -509,6 +670,8 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 			"id":          r.ID,
 			"date":        r.Date.Format("2006-01-02"),
 			"type":        r.Type,
+			"scope":       r.Scope,
+			"group_name":  r.GroupName,
 			"title":       r.Title,
 			"description": r.Description,
 			"amount":      r.Amount,
@@ -524,36 +687,72 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 	}, nil
 }
 
-func (e *DBToolExecutor) listAccounts(_ context.Context, userID uuid.UUID) (map[string]any, error) {
+func (e *DBToolExecutor) listAccounts(ctx context.Context, userID uuid.UUID) (map[string]any, error) {
 	accs, err := e.accountRepo.FindByUserID(userID)
 	if err != nil {
 		return map[string]any{"error": "gagal mengambil daftar rekening"}, nil
 	}
+
+	groupNames := map[uuid.UUID]string{}
+	type gNameRow struct {
+		ID   uuid.UUID
+		Name string
+	}
+	var gRows []gNameRow
+	e.db.WithContext(ctx).
+		Table("groups g").
+		Select("g.id, g.name").
+		Joins("JOIN group_members gm ON gm.group_id = g.id").
+		Where("gm.user_id = ? AND gm.is_active = true", userID).
+		Scan(&gRows)
+	for _, g := range gRows {
+		groupNames[g.ID] = g.Name
+	}
+
 	items := make([]map[string]any, 0, len(accs))
 	for _, a := range accs {
 		if !a.IsActive {
 			continue
 		}
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"id":       a.ID.String(),
 			"name":     a.Name,
 			"type":     a.Type,
 			"currency": a.Currency,
 			"balance":  a.Balance,
-		})
+			"scope":    a.Scope,
+		}
+		if a.GroupID != nil {
+			item["group_id"] = a.GroupID.String()
+			if name, ok := groupNames[*a.GroupID]; ok {
+				item["group_name"] = name
+			}
+		}
+		items = append(items, item)
 	}
 	return map[string]any{"accounts": items}, nil
 }
 
 func (e *DBToolExecutor) listCategories(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
 	var args struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		GroupID string `json:"group_id"`
 	}
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 
-	q := e.db.WithContext(ctx).
-		Model(&categories.Category{}).
-		Where("group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", userID)
+	q := e.db.WithContext(ctx).Model(&categories.Category{})
+	if gidStr := strings.TrimSpace(args.GroupID); gidStr != "" {
+		gid, err := uuid.Parse(gidStr)
+		if err != nil {
+			return map[string]any{"error": "group_id tidak valid"}, nil
+		}
+		if ok, _ := e.isActiveGroupMember(ctx, userID, gid); !ok {
+			return map[string]any{"error": "kamu bukan anggota grup ini"}, nil
+		}
+		q = q.Where("(group_id = ?) OR (group_id IS NULL AND owner_user_id IS NULL)", gid)
+	} else {
+		q = q.Where("group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", userID)
+	}
 
 	if txType := strings.ToLower(strings.TrimSpace(args.Type)); txType == "income" || txType == "expense" {
 		q = q.Where("type = ?", txType)
@@ -576,13 +775,15 @@ func (e *DBToolExecutor) listCategories(ctx context.Context, userID uuid.UUID, r
 
 func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUID, rawArgs string) (*TransactionDraftAction, map[string]any) {
 	var args struct {
-		TxType      string   `json:"tx_type"`
-		Title       string   `json:"title"`
-		Amount      float64  `json:"amount"`
-		CategoryID  *string  `json:"category_id"`
-		AccountID   *string  `json:"account_id"`
-		Description string   `json:"description"`
-		Date        string   `json:"date"`
+		TxType      string  `json:"tx_type"`
+		Scope       string  `json:"scope"`
+		GroupID     *string `json:"group_id"`
+		Title       string  `json:"title"`
+		Amount      float64 `json:"amount"`
+		CategoryID  *string `json:"category_id"`
+		AccountID   *string `json:"account_id"`
+		Description string  `json:"description"`
+		Date        string  `json:"date"`
 	}
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return nil, map[string]any{"status": "error", "message": "argumen draf transaksi tidak valid"}
@@ -600,6 +801,26 @@ func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUI
 		return nil, map[string]any{"status": "error", "message": "amount harus lebih besar dari 0"}
 	}
 
+	scope := "personal"
+	var validGroupID *string
+	var validGroupUUID *uuid.UUID
+	var groupName string
+	if strings.ToLower(strings.TrimSpace(args.Scope)) == "group" && args.GroupID != nil && strings.TrimSpace(*args.GroupID) != "" {
+		gid, err := uuid.Parse(strings.TrimSpace(*args.GroupID))
+		if err != nil {
+			return nil, map[string]any{"status": "error", "message": "group_id tidak valid"}
+		}
+		ok, gName := e.isActiveGroupMember(ctx, userID, gid)
+		if !ok {
+			return nil, map[string]any{"status": "error", "message": "kamu bukan anggota grup ini"}
+		}
+		scope = "group"
+		s := gid.String()
+		validGroupID = &s
+		validGroupUUID = &gid
+		groupName = gName
+	}
+
 	// Always enforce today's date (WIB) server-side; AI may never backdate drafts.
 	dateStr := time.Now().In(time.FixedZone("WIB", 7*3600)).Format("2006-01-02")
 
@@ -607,9 +828,13 @@ func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUI
 	if args.CategoryID != nil && strings.TrimSpace(*args.CategoryID) != "" {
 		if cid, err := uuid.Parse(strings.TrimSpace(*args.CategoryID)); err == nil {
 			var count int64
-			e.db.WithContext(ctx).Model(&categories.Category{}).
-				Where("id = ? AND group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", cid, userID).
-				Count(&count)
+			catQ := e.db.WithContext(ctx).Model(&categories.Category{})
+			if scope == "group" && validGroupUUID != nil {
+				catQ = catQ.Where("id = ? AND ((group_id = ?) OR (group_id IS NULL AND owner_user_id IS NULL))", cid, *validGroupUUID)
+			} else {
+				catQ = catQ.Where("id = ? AND group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", cid, userID)
+			}
+			catQ.Count(&count)
 			if count > 0 {
 				s := cid.String()
 				validCategoryID = &s
@@ -623,11 +848,19 @@ func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUI
 			accs, err := e.accountRepo.FindByUserID(userID)
 			if err == nil {
 				for _, a := range accs {
-					if a.ID == aid && a.IsActive {
-						s := aid.String()
-						validAccountID = &s
-						break
+					if a.ID != aid || !a.IsActive {
+						continue
 					}
+					if scope == "group" && validGroupUUID != nil {
+						if a.GroupID == nil || *a.GroupID != *validGroupUUID {
+							continue
+						}
+					} else if a.Scope != "personal" {
+						continue
+					}
+					s := aid.String()
+					validAccountID = &s
+					break
 				}
 			}
 		}
@@ -636,6 +869,9 @@ func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUI
 	draft := &TransactionDraftAction{
 		Type:        "create_transaction",
 		TxType:      txType,
+		Scope:       scope,
+		GroupID:     validGroupID,
+		GroupName:   groupName,
 		Title:       title,
 		Amount:      args.Amount,
 		CategoryID:  validCategoryID,
