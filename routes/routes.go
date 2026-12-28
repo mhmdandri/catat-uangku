@@ -17,6 +17,7 @@ import (
 	"catatan-keuangan/modules/mailer"
 	"catatan-keuangan/modules/notifications"
 	"catatan-keuangan/modules/reports"
+	splitbills "catatan-keuangan/modules/split_bills"
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
 	"catatan-keuangan/modules/users"
@@ -102,6 +103,9 @@ func InitRoutes(r *gin.Engine) {
 	transactionHandler := handler.NewTransactionHandler(transactionService).
 		WithPeriodLookups(userPeriodLookup, groupPeriodLookup)
 	attachmentHandler := handler.NewAttachmentHandler(attachmentService, transactionService)
+	splitBillService := splitbills.NewService(database.DB, transactionService)
+	splitBillHandler := handler.NewSplitBillHandler(splitBillService)
+	refreshRepository := auth.NewRefreshRepository(database.DB)
 	authService := auth.NewService(userRepository, refreshRepository, userProfileService, database.DB).
 		WithPendingInvitationNotifier(notificationService)
 	authHandler := handler.NewAuthHandler(authService)
@@ -221,5 +225,12 @@ func InitRoutes(r *gin.Engine) {
 		v1.PUT("/notifications/read-all", notificationHandler.MarkAllAsReadHandler)
 		v1.PUT("/notifications/:id/read", notificationHandler.MarkAsReadHandler)
 		v1.DELETE("/notifications/:id", notificationHandler.DeleteNotificationHandler)
+
+		v1.POST("/split-bills", splitBillHandler.Create)
+		v1.GET("/split-bills", splitBillHandler.List)
+		v1.GET("/split-bills/summary", splitBillHandler.Summary)
+		v1.GET("/split-bills/:id", splitBillHandler.GetByID)
+		v1.PUT("/split-bills/shares/:share_id/settle", splitBillHandler.SettleShare)
+		v1.DELETE("/split-bills/:id", splitBillHandler.Delete)
 	}
 }
