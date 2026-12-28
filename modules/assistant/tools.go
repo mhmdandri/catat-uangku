@@ -180,7 +180,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			Type: "function",
 			Function: ToolFunctionSchema{
 				Name:        "propose_transfer",
-				Description: "Menyiapkan draf transfer antar rekening milik pengguna untuk ditampilkan sebagai kartu konfirmasi (Approval Card). Tidak menyimpan langsung ke database.",
+				Description: "Menyiapkan draf transfer HANYA antar DUA rekening milik pengguna sendiri (yang keduanya ada di list_accounts). Jangan gunakan untuk transfer/kirim uang ke orang lain, teman, atau merchant — gunakan propose_transaction (expense) untuk itu.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
