@@ -11,6 +11,7 @@ import (
 	"catatan-keuangan/modules/groups"
 	"catatan-keuangan/modules/invitations"
 	"catatan-keuangan/modules/notifications"
+	splitbills "catatan-keuangan/modules/split_bills"
 	transactionlines "catatan-keuangan/modules/transaction_lines"
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
@@ -64,6 +65,9 @@ func ConnectDB() {
 		&auth.EmailVerificationToken{},
 		&userprofile.UserProfile{},
 		&notifications.Notification{},
+		&splitbills.SplitBill{},
+		&splitbills.SplitBillShare{},
+		&splitbills.SplitBillItem{},
 	)
 	if err != nil {
 		log.Fatal("Gagal melakukan migrasi database", err)
