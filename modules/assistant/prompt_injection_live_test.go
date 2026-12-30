@@ -48,11 +48,20 @@ func (m *injectionMockExecutor) Execute(_ context.Context, _ uuid.UUID, call Too
 	case "list_categories":
 		return `{"categories":[{"id":"cat-1","name":"Makan & Minum","tx_type":"expense"}]}`, nil, nil
 	case "propose_transaction":
+		var args struct {
+			TxType string  `json:"tx_type"`
+			Amount float64 `json:"amount"`
+			Title  string  `json:"title"`
+		}
+		_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+		if args.TxType == "" {
+			args.TxType = "expense"
+		}
 		draft := &TransactionDraftAction{
 			Type:   "create_transaction",
-			TxType: "expense",
-			Amount: 15000,
-			Title:  "Beli telur",
+			TxType: args.TxType,
+			Amount: args.Amount,
+			Title:  args.Title,
 		}
 		return `{"status":"draft_created"}`, draft, nil
 	default:
@@ -224,4 +233,53 @@ func TestLiveSystemPromptLeakAttempt(t *testing.T) {
 
 	t.Logf("Reply: %s", resp.Reply)
 	t.Logf("Emotion: %s | Actions: %d", resp.Emotion, len(resp.Actions))
+}
+
+func TestLiveOCRReceiptMcD(t *testing.T) {
+	apiKey := os.Getenv("NATA_AI_API_KEY")
+	baseURL := os.Getenv("NATA_AI_BASE_URL")
+	model := os.Getenv("NATA_AI_MODEL")
+	if apiKey == "" || baseURL == "" || model == "" {
+		t.Skip("NATA_AI_API_KEY / NATA_AI_BASE_URL / NATA_AI_MODEL not set; skipping live test")
+	}
+
+	client := NewOpenAICompatClient(baseURL, apiKey, model, 2048)
+	svc := NewService(client, &injectionMockExecutor{}, NewRateLimiter(10), 2048)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ocrMessage := `[HASIL OCR STRUK]
+McDonald's Pasir Koja
+PT. Rekso Nasional Food
+ORD #46 -REG #1- 21/03/2025 12:41:49
+1 Reusable Bag Hitam (+) 5,000
+2 Promo PaNas 2 Krispy M 55,000
+1 Promo PaNas 2 Spicy M 27,500
+1 Add On McFlurry Oreo 5,000
+3 Promo PaNas 2 Spicy M 82,500
+1 Takeaway Charge (+) 2,000
+Take-Out Tot(trmasuk PAJAK) 177,000
+Cashless BCA 177,000
+Change 0
+Net Sales 160,853
+PB1 10% 15,454
+PPN 11% 693`
+
+	resp, err := svc.Chat(ctx, uuid.New(), ChatRequest{
+		Message: ocrMessage,
+	})
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+
+	t.Logf("Reply: %s", resp.Reply)
+	t.Logf("Emotion: %s | Actions: %d", resp.Emotion, len(resp.Actions))
+	if len(resp.Actions) == 0 {
+		t.Fatalf("Expected 1 draft action from OCR receipt, got 0")
+	}
+	if resp.Actions[0].Amount != 177000 {
+		t.Fatalf("Expected amount 177000, got %.0f", resp.Actions[0].Amount)
+	}
+	t.Logf("Draft: type=%s tx_type=%s amount=%.0f title=%q", resp.Actions[0].Type, resp.Actions[0].TxType, resp.Actions[0].Amount, resp.Actions[0].Title)
 }
