@@ -352,6 +352,8 @@ func TestBuildSystemPromptMentionsAnalyticsRules(t *testing.T) {
 		"sort_by amount_desc",
 		"Gaya menjawab yang natural",
 		"Jangan selalu menutup dengan pertanyaan",
+		"jangan otomatis memilih balanced",
+		"Ekspresikan emosi itu juga lewat pilihan kata",
 		"maksimal sekali dalam satu balasan",
 		"Jangan memanggil nama depannya di setiap balasan",
 		"default-nya pakai \"kamu\"",
