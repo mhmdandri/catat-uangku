@@ -22,6 +22,7 @@ var ErrRateLimited = errors.New("terlalu banyak pesan dalam satu menit, coba seb
 
 type Service interface {
 	Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (ChatResponse, error)
+	Suggestions(ctx context.Context, userID uuid.UUID) ([]string, error)
 }
 
 type service struct {
@@ -43,6 +44,16 @@ func NewService(client LLMClient, executor ToolExecutor, limiter *RateLimiter, m
 		maxTokens: maxTokens,
 		nowFn:     time.Now,
 	}
+}
+
+func (s *service) Suggestions(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	if provider, ok := s.executor.(StarterSuggestionsProvider); ok {
+		prompts, err := provider.StarterSuggestions(ctx, userID)
+		if err == nil && len(prompts) > 0 {
+			return prompts, nil
+		}
+	}
+	return DefaultStarterPrompts(), nil
 }
 
 func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (ChatResponse, error) {
@@ -92,8 +103,9 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 
 	tools := AssistantToolDefinitions()
 	var (
-		usedTools []string
-		drafts    []AssistantAction
+		usedTools  []string
+		drafts     []AssistantAction
+		quickLinks []QuickLink
 	)
 	quickLink := detectQuickLink(message)
 
@@ -121,12 +133,14 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 			}
 			log.Printf("[assistant] ok steps=%d duration_ms=%d tools=%v drafts=%d emotion=%s", step+1, time.Since(startedAt).Milliseconds(), usedTools, len(drafts), emotion)
 			return ChatResponse{
-				Reply:     reply,
-				Emotion:   emotion,
-				Action:    primary,
-				Actions:   drafts,
-				QuickLink: quickLink,
-				UsedTools: usedTools,
+				Reply:            reply,
+				Emotion:          emotion,
+				Action:           primary,
+				Actions:          drafts,
+				QuickLink:        quickLink,
+				QuickLinks:       quickLinks,
+				UsedTools:        usedTools,
+				SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
 			}, nil
 		}
 
@@ -137,13 +151,26 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		})
 
 		for _, tc := range res.ToolCalls {
-			usedTools = append(usedTools, tc.Function.Name)
-			toolOutput, draft, execErr := s.executor.Execute(ctx, userID, tc)
-			if execErr != nil {
-				toolOutput = mustJSON(map[string]any{"error": execErr.Error()})
-			}
-			if draft != nil {
-				drafts = append(drafts, *draft)
+			var (
+				toolOutput string
+				draft      *TransactionDraftAction
+			)
+			if tc.Function.Name == "simulate_purchase" && !conversationMentionsPrice(message, req.History) {
+				// Guard: never simulate a purchase with a price the user never mentioned.
+				toolOutput = mustJSON(map[string]any{
+					"error": "harga barang belum disebutkan pengguna. Jangan menebak harga; tanyakan harga terlebih dahulu ke pengguna.",
+				})
+			} else {
+				usedTools = append(usedTools, tc.Function.Name)
+				var execErr error
+				toolOutput, draft, execErr = s.executor.Execute(ctx, userID, tc)
+				if execErr != nil {
+					toolOutput = mustJSON(map[string]any{"error": execErr.Error()})
+				}
+				quickLinks = mergeQuickLinks(quickLinks, buildQuickLinksFromToolResult(tc.Function.Name, tc.Function.Arguments, toolOutput))
+				if draft != nil {
+					drafts = append(drafts, *draft)
+				}
 			}
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
@@ -162,12 +189,14 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		if len(drafts) > 0 {
 			p := drafts[0]
 			return ChatResponse{
-				Reply:     "Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
-				Emotion:   "happy",
-				Action:    &p,
-				Actions:   drafts,
-				QuickLink: quickLink,
-				UsedTools: usedTools,
+				Reply:            "Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
+				Emotion:          "happy",
+				Action:           &p,
+				Actions:          drafts,
+				QuickLink:        quickLink,
+				QuickLinks:       quickLinks,
+				UsedTools:        usedTools,
+				SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
 			}, nil
 		}
 		return ChatResponse{}, err
@@ -184,12 +213,14 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		primary = &p
 	}
 	return ChatResponse{
-		Reply:     reply,
-		Emotion:   emotion,
-		Action:    primary,
-		Actions:   drafts,
-		QuickLink: quickLink,
-		UsedTools: usedTools,
+		Reply:            reply,
+		Emotion:          emotion,
+		Action:           primary,
+		Actions:          drafts,
+		QuickLink:        quickLink,
+		QuickLinks:       quickLinks,
+		UsedTools:        usedTools,
+		SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
 	}, nil
 }
 
