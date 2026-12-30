@@ -82,6 +82,45 @@ Seluruh query tool selalu terisolasi ke `userID` JWT.
 - **OCR Struk (`[HASIL OCR STRUK]`):** instruksi prompt mentoleransi typo kecil OCR, mengambil **total akhir**, dan **melarang menebak nominal** jika teks OCR tidak jelas (menawarkan catat manual dengan emosi `confused`).
 - **Observability tanpa PII:** log backend hanya mencatat `steps`/`step`, `duration_ms`, `tools`, `drafts`, `emotion`, dan `err` — tidak pernah mencatat isi pesan user.
 
+### Read Tools Analitik (baru)
+
+Semua tool analitik menghitung angka di backend (bukan oleh LLM), memakai `period_start_day` user/grup dan zona WIB, mengecualikan transfer (`is_transfer = false`), serta memvalidasi scope/keanggotaan grup.
+
+6. `compare_periods(scope?, group_id?, period_offset?, include_categories?)` — membandingkan periode berjalan dengan periode sebelumnya. Untuk periode berjalan, perbandingan utama memakai `previous_same_span` (porsi hari yang sama) dan menyertakan `previous_full` sebagai konteks. Output: total pemasukan/pengeluaran/arus kas, `change` (nominal + persen, `percent=null` bila pembanding 0), kategori `top_increases`, `top_decreases`, `new_categories`.
+7. `get_spending_trend(months?, scope?, group_id?)` — seri 2–12 periode, periode berjalan ditandai `is_partial` dan tidak masuk rata-rata; output `expense_stats` (average/min/max/latest/direction/change_from_previous).
+8. `forecast_month_end(scope?, group_id?)` — estimasi pengeluaran akhir periode: `daily_average`, `projected_expense`, `projected_remaining`, `historical_reference`, `reliability` (low/medium/high), `is_estimate`, dan `disclaimer`.
+9. `get_category_daily_average(category_ids[], period_offset?, scope?, group_id?)` — total & rata-rata per hari **hanya untuk kategori yang dipilih** (1–10 UUID kategori pengeluaran milik user/global/grup yang boleh diakses). Output per kategori + `combined`. Validasi kategori; kategori lain tidak ikut dihitung.
+
+`search_transactions` kini menerima parameter tambahan:
+- `sort_by`: `date_desc` (default) | `date_asc` | `amount_desc` | `amount_asc` (amount memakai `ABS(total_amount)`)
+- `min_amount`, `max_amount`: filter nominal absolut.
+
+### Aturan Kategori Buatan User
+
+- Nata tidak boleh menebak pengelompokan kategori (mis. "kebutuhan pokok") dari nama kategori bebas.
+- Jika user menyebut nama kategori yang ada, pakai `category_id` itu. Jika memakai istilah umum dan ada kategori dengan nama persis sama, pakai kategori tersebut.
+- Jika ambigu/tidak ada yang cocok: Nata **bertanya dulu** sambil menampilkan daftar kategori user; tidak memanggil `get_category_daily_average` sebelum user memilih.
+- Jawaban wajib menyebut kategori yang dihitung, periode, dan jumlah hari berjalan.
+
+### Saran Pertanyaan (Suggestions)
+
+- `GET /api/v1/assistant/suggestions` (protected) — mengembalikan `{ "data": { "prompts": [...] } }` berisi maksimal 4 starter prompt berdasarkan kondisi user (punya rekening aktif/transaksi/grup). Tidak memanggil LLM; jika error memakai fallback statis.
+- `POST /api/v1/assistant/chat` — response `data` kini dapat berisi `suggested_prompts` (maks 3) yang dibentuk deterministik dari `used_tools` dan jumlah draf; bukan karangan LLM. Klien wajib menampilkan sebagai chip yang **hanya mengisi input** (tidak auto-send); user tetap menekan tombol kirim.
+
+
+### Simulasi Pembelian & Quick Link Kontekstual
+
+10. `simulate_purchase(item?, price, payment_type, down_payment?, tenor_months?, annual_interest_rate_percent?)` — read-only, tidak menyimpan data. Untuk `cash`: menghitung saldo setelah pembelian & dana darurat tersisa. Untuk `installment`: bunga flat dari pokok pembiayaan (harga − uang muka), total bunga, total pembayaran, cicilan bulanan, rasio cicilan terhadap pemasukan, surplus bulanan setelah cicilan. Rata-rata pemasukan/pengeluaran memakai periode selesai dari ringkasan 3 periode; jika belum ada riwayat → assessment `data_belum_cukup`. Nilai `assessment`: `aman` | `perlu_hati_hati` | `belum_disarankan` | `data_belum_cukup`, disertai `assumptions`.
+
+**Quick Links kontekstual:** response chat kini juga dapat berisi `quick_links` (maks 3) yang dibentuk deterministik dari hasil tool, mis.:
+- `compare_periods` → "Lihat transaksi periode ini" dan "Lihat transaksi <kategori naik teratas>"
+- `get_spending_trend` / `forecast_month_end` → "Lihat transaksi <periode>"
+- `get_category_daily_average` → "Lihat transaksi <kategori terbesar yang dipilih>"
+- `search_transactions` → link sesuai filter pencarian
+- `simulate_purchase` → "Lihat ringkasan keuangan" / "Cek saldo rekening"
+
+Href mengarah ke `/dashboard/transactions` dengan query `q`, `type`, `scope`, `start_date`, `end_date`; halaman transaksi membaca query tersebut saat render awal sehingga filter langsung aktif. `quick_link` lama (redirect hapus) tetap dipertahankan.
+
 ## Pengujian
 
 ```bash

@@ -61,7 +61,8 @@ func InitRoutes(r *gin.Engine) {
 		config.Cfg.NataAIModel,
 		config.Cfg.NataAIMaxTokens,
 	)
-	assistantExecutor := assistant.NewDBToolExecutor(database.DB, dashboardService, accountRepository)
+	assistantExecutor := assistant.NewDBToolExecutor(database.DB, dashboardService, accountRepository).
+		WithUserPeriodLookup(userPeriodLookup)
 	assistantLimiter := assistant.NewRateLimiter(config.Cfg.NataAIRateLimitPerMin)
 	assistantService := assistant.NewService(assistantClient, assistantExecutor, assistantLimiter, config.Cfg.NataAIMaxTokens)
 	assistantHandler := handler.NewAssistantHandler(assistantService)
@@ -169,6 +170,7 @@ func InitRoutes(r *gin.Engine) {
 		v1.GET("/auth/me", authHandler.Me)
 		v1.GET("/dashboard/summary", dashboardHandler.GetSummary)
 		v1.POST("/assistant/chat", assistantHandler.Chat)
+		v1.GET("/assistant/suggestions", assistantHandler.Suggestions)
 		v1.GET("/reports/financial", reportHandler.GetFinancialReport)
 		v1.GET("/profile", userProfileHandler.GetProfile)
 		v1.PUT("/profile", userProfileHandler.UpdateProfile)

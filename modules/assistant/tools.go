@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 )
 
 func AssistantToolDefinitions() []ToolDefinition {
-	return []ToolDefinition{
+	tools := []ToolDefinition{
 		{
 			Type: "function",
 			Function: ToolFunctionSchema{
@@ -119,6 +120,19 @@ func AssistantToolDefinitions() []ToolDefinition {
 						"group_id": map[string]any{
 							"type":        "string",
 							"description": "UUID grup jika ingin mencari di dalam satu grup tertentu (opsional).",
+						},
+						"sort_by": map[string]any{
+							"type":        "string",
+							"enum":        []string{"date_desc", "date_asc", "amount_desc", "amount_asc"},
+							"description": "Urutan hasil (default date_desc). Gunakan amount_desc untuk transaksi terbesar, amount_asc untuk terkecil.",
+						},
+						"min_amount": map[string]any{
+							"type":        "number",
+							"description": "Nominal minimum (absolut) transaksi (opsional).",
+						},
+						"max_amount": map[string]any{
+							"type":        "number",
+							"description": "Nominal maksimum (absolut) transaksi (opsional).",
 						},
 					},
 				},
@@ -256,6 +270,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			},
 		},
 	}
+	return append(append(tools, AnalyticsToolDefinitions()...), SimulationToolDefinitions()...)
 }
 
 type ToolExecutor interface {
@@ -267,6 +282,12 @@ type DBToolExecutor struct {
 	db               *gorm.DB
 	dashboardService dashboard.Service
 	accountRepo      accounts.Repository
+	userPeriodLookup func(userID uuid.UUID) int
+}
+
+func (e *DBToolExecutor) WithUserPeriodLookup(fn func(userID uuid.UUID) int) *DBToolExecutor {
+	e.userPeriodLookup = fn
+	return e
 }
 
 func NewDBToolExecutor(db *gorm.DB, dashboardService dashboard.Service, accountRepo accounts.Repository) *DBToolExecutor {
@@ -330,6 +351,21 @@ func (e *DBToolExecutor) Execute(ctx context.Context, userID uuid.UUID, call Too
 		return mustJSON(withUntrustedNotice(res, err)), nil, err
 	case "list_categories":
 		res, err := e.listCategories(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(withUntrustedNotice(res, err)), nil, err
+	case "compare_periods":
+		res, err := e.comparePeriods(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(withUntrustedNotice(res, err)), nil, err
+	case "get_spending_trend":
+		res, err := e.spendingTrend(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(withUntrustedNotice(res, err)), nil, err
+	case "forecast_month_end":
+		res, err := e.forecastMonthEnd(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(withUntrustedNotice(res, err)), nil, err
+	case "get_category_daily_average":
+		res, err := e.categoryDailyAverage(toolCtx, userID, call.Function.Arguments)
+		return mustJSON(withUntrustedNotice(res, err)), nil, err
+	case "simulate_purchase":
+		res, err := e.simulatePurchase(toolCtx, userID, call.Function.Arguments)
 		return mustJSON(withUntrustedNotice(res, err)), nil, err
 	case "propose_transaction":
 		draft, res := e.proposeTransaction(toolCtx, userID, call.Function.Arguments)
@@ -429,7 +465,7 @@ func computeFinancialRatios(summary dashboard.DashboardSummaryResponse) map[stri
 }
 
 func roundOneDecimal(v float64) float64 {
-	return float64(int(v*10+0.5)) / 10
+	return math.Round(v*10) / 10
 }
 
 func (e *DBToolExecutor) isActiveGroupMember(ctx context.Context, userID, groupID uuid.UUID) (bool, string) {
@@ -574,16 +610,19 @@ func (e *DBToolExecutor) getCategoryBreakdown(ctx context.Context, userID uuid.U
 
 func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUID, rawArgs string) (map[string]any, error) {
 	var args struct {
-		Query            string `json:"query"`
-		CategoryID       string `json:"category_id"`
-		AccountID        string `json:"account_id"`
-		Type             string `json:"type"`
-		StartDate        string `json:"start_date"`
-		EndDate          string `json:"end_date"`
-		Limit            int    `json:"limit"`
-		IncludeTransfers *bool  `json:"include_transfers"`
-		Scope            string `json:"scope"`
-		GroupID          string `json:"group_id"`
+		Query            string   `json:"query"`
+		CategoryID       string   `json:"category_id"`
+		AccountID        string   `json:"account_id"`
+		Type             string   `json:"type"`
+		StartDate        string   `json:"start_date"`
+		EndDate          string   `json:"end_date"`
+		Limit            int      `json:"limit"`
+		IncludeTransfers *bool    `json:"include_transfers"`
+		Scope            string   `json:"scope"`
+		GroupID          string   `json:"group_id"`
+		SortBy           string   `json:"sort_by"`
+		MinAmount        *float64 `json:"min_amount"`
+		MaxAmount        *float64 `json:"max_amount"`
 	}
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 
@@ -658,6 +697,25 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 	if end, ok := parseISODate(args.EndDate); ok {
 		q = q.Where("t.date < ?", end.AddDate(0, 0, 1))
 	}
+	if args.MinAmount != nil && args.MaxAmount != nil && *args.MinAmount > *args.MaxAmount {
+		return map[string]any{"error": "rentang nominal tidak valid"}, nil
+	}
+	if args.MinAmount != nil {
+		q = q.Where("ABS(t.total_amount) >= ?", *args.MinAmount)
+	}
+	if args.MaxAmount != nil {
+		q = q.Where("ABS(t.total_amount) <= ?", *args.MaxAmount)
+	}
+
+	orderClause := "t.date DESC, t.created_at DESC"
+	switch strings.ToLower(strings.TrimSpace(args.SortBy)) {
+	case "date_asc":
+		orderClause = "t.date ASC, t.created_at ASC"
+	case "amount_desc":
+		orderClause = "ABS(t.total_amount) DESC, t.date DESC, t.created_at DESC"
+	case "amount_asc":
+		orderClause = "ABS(t.total_amount) ASC, t.date DESC, t.created_at DESC"
+	}
 
 	type txRow struct {
 		ID          string    `json:"id"`
@@ -673,7 +731,7 @@ func (e *DBToolExecutor) searchTransactions(ctx context.Context, userID uuid.UUI
 		Account     string    `json:"account"`
 	}
 	var rows []txRow
-	if err := q.Order("t.date DESC, t.created_at DESC").Limit(limit).Scan(&rows).Error; err != nil {
+	if err := q.Order(orderClause).Limit(limit).Scan(&rows).Error; err != nil {
 		return map[string]any{"error": "gagal mencari transaksi"}, nil
 	}
 

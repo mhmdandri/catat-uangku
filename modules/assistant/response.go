@@ -25,10 +25,12 @@ type QuickLink struct {
 }
 
 type ChatResponse struct {
-	Reply     string            `json:"reply"`
-	Emotion   string            `json:"emotion,omitempty"` // "happy" | "balanced" | "empathetic" | "cautious" | "confused"
-	Action    *AssistantAction  `json:"action"`
-	Actions   []AssistantAction `json:"actions,omitempty"`
-	QuickLink *QuickLink        `json:"quick_link,omitempty"`
-	UsedTools []string          `json:"used_tools,omitempty"`
+	Reply            string            `json:"reply"`
+	Emotion          string            `json:"emotion,omitempty"` // "happy" | "balanced" | "empathetic" | "cautious" | "confused"
+	Action           *AssistantAction  `json:"action"`
+	Actions          []AssistantAction `json:"actions,omitempty"`
+	QuickLink        *QuickLink        `json:"quick_link,omitempty"`
+	QuickLinks       []QuickLink       `json:"quick_links,omitempty"`
+	UsedTools        []string          `json:"used_tools,omitempty"`
+	SuggestedPrompts []string          `json:"suggested_prompts,omitempty"`
 }

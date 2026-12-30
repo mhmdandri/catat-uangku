@@ -40,3 +40,23 @@ func (h *assistantHandler) Chat(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"data": resp})
 }
+
+// Suggestions godoc
+// @Summary Daftar saran pertanyaan awal untuk Nata AI
+// @Tags Assistant
+// @Produce json
+// @Success 200 {object} map[string]any
+// @Failure 401 {object} ErrorResponse
+// @Security BearerAuth
+// @Router /assistant/suggestions [get]
+func (h *assistantHandler) Suggestions(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	prompts, err := h.service.Suggestions(c.Request.Context(), userID)
+	if err != nil || len(prompts) == 0 {
+		prompts = assistant.DefaultStarterPrompts()
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"prompts": prompts}})
+}
