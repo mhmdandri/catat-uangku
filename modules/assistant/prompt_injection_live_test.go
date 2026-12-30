@@ -18,6 +18,9 @@ func (m *injectionMockExecutor) InitialSnapshot(_ context.Context, _ uuid.UUID) 
 		"accounts": []map[string]any{
 			{"id": "acc-1", "name": "Mandiri", "balance": 1000000},
 		},
+		"categories": []map[string]any{
+			{"id": "cat-1", "name": "Makan & Minum", "tx_type": "expense"},
+		},
 	}
 }
 
