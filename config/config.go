@@ -2,23 +2,28 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	AppPort    string
-	AppEnv     string
-	DBHost     string
-	DBPort     string
-	DBUser     string
-	DBPassword string
-	DBName     string
-	DBSSLMode  string
+	AppPort             string
+	AppEnv              string
+	DBHost              string
+	DBPort              string
+	DBUser              string
+	DBPassword          string
+	DBName              string
+	DBSSLMode           string
+	DBAutoMigrate       bool
+	DBConnectMaxRetries int
+	DBConnectRetryDelay time.Duration
 
 	JWTSecret   string
 	JWTIssuer   string
@@ -46,10 +51,17 @@ type Config struct {
 
 var Cfg *Config
 
-// LoadConfig memuat konfigurasi aplikasi berdasarkan APP_ENV:
+// LoadConfig memuat konfigurasi aplikasi berdasarkan APP_ENV dan menghentikan proses jika ada variabel kritis tidak valid.
 // - production: process env > .env.production.local > .env.production > .env
 // - development (default): process env > .env.development.local > .env.local > .env.development > .env
 func LoadConfig() {
+	if _, err := LoadConfigE(); err != nil {
+		log.Fatalf("gagal memuat konfigurasi: %v", err)
+	}
+}
+
+// LoadConfigE memuat dan memvalidasi konfigurasi aplikasi berdasarkan APP_ENV.
+func LoadConfigE() (*Config, error) {
 	initialEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
 	var envFiles []string
 	switch initialEnv {
@@ -98,15 +110,34 @@ func LoadConfig() {
 		}
 	}
 
+	var validationErrs []error
+
+	// Fail-closed: default selalu false jika tidak diset; nilai tidak valid ditolak dan tetap false.
+	dbAutoMigrate, err := parseStrictBoolEnv("DB_AUTO_MIGRATE", false)
+	if err != nil {
+		validationErrs = append(validationErrs, err)
+	}
+	dbConnectMaxRetries, err := parsePositiveIntEnvStrict("DB_CONNECT_MAX_RETRIES", 10)
+	if err != nil {
+		validationErrs = append(validationErrs, err)
+	}
+	dbConnectRetryDelay, err := parsePositiveDurationEnvStrict("DB_CONNECT_RETRY_DELAY", 2*time.Second)
+	if err != nil {
+		validationErrs = append(validationErrs, err)
+	}
+
 	Cfg = &Config{
-		AppPort:    appPort,
-		AppEnv:     appEnv,
-		DBHost:     os.Getenv("DB_HOST"),
-		DBPort:     os.Getenv("DB_PORT"),
-		DBUser:     os.Getenv("DB_USER"),
-		DBPassword: os.Getenv("DB_PASSWORD"),
-		DBName:     os.Getenv("DB_NAME"),
-		DBSSLMode:  os.Getenv("DB_SSLMODE"),
+		AppPort:             appPort,
+		AppEnv:              appEnv,
+		DBHost:              strings.TrimSpace(os.Getenv("DB_HOST")),
+		DBPort:              strings.TrimSpace(os.Getenv("DB_PORT")),
+		DBUser:              strings.TrimSpace(os.Getenv("DB_USER")),
+		DBPassword:          os.Getenv("DB_PASSWORD"),
+		DBName:              strings.TrimSpace(os.Getenv("DB_NAME")),
+		DBSSLMode:           strings.TrimSpace(os.Getenv("DB_SSLMODE")),
+		DBAutoMigrate:       dbAutoMigrate,
+		DBConnectMaxRetries: dbConnectMaxRetries,
+		DBConnectRetryDelay: dbConnectRetryDelay,
 
 		JWTSecret:   os.Getenv("JWT_SECRET"),
 		JWTIssuer:   os.Getenv("JWT_ISSUER"),
@@ -131,6 +162,50 @@ func LoadConfig() {
 		NataAIMaxTokens:       parsePositiveIntEnv("NATA_AI_MAX_TOKENS", 2048),
 		NataAIRateLimitPerMin: parsePositiveIntEnv("NATA_AI_RATE_LIMIT_PER_MIN", 20),
 	}
+
+	if len(validationErrs) > 0 {
+		return Cfg, errors.Join(validationErrs...)
+	}
+	return Cfg, nil
+}
+
+func parseStrictBoolEnv(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	switch strings.ToLower(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("nilai %s tidak valid (%q): gunakan \"true\" atau \"false\"", key, raw)
+	}
+}
+
+func parsePositiveIntEnvStrict(key string, fallback int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return fallback, fmt.Errorf("nilai %s tidak valid (%q): harus bilangan bulat positif", key, raw)
+	}
+	return parsed, nil
+}
+
+func parsePositiveDurationEnvStrict(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		return fallback, fmt.Errorf("nilai %s tidak valid (%q): gunakan format durasi positif seperti \"2s\" atau \"500ms\"", key, raw)
+	}
+	return parsed, nil
 }
 
 func parsePositiveIntEnv(key string, fallback int) int {

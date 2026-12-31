@@ -3,18 +3,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: catat-backend
+    container_name: ${BACKEND_CONTAINER_NAME:-catat-backend}
     restart: unless-stopped
-    env_file:
-      - /home/ubuntu/app/database/postgresDB/secrets/natakas.env
     environment:
       APP_PORT: ${APP_PORT:-:8080}
       APP_ENV: ${APP_ENV:-production}
-      DB_HOST: postgres-db
-      DB_PORT: "5432"
-      DB_USER: natakas
-      DB_NAME: natakas
-      DB_SSLMODE: disable
+      DB_HOST: ${DB_HOST:-postgres-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-natakas}
+      DB_NAME: ${DB_NAME:-natakas}
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+      DB_AUTO_MIGRATE: ${DB_AUTO_MIGRATE:-false}
+      DB_CONNECT_MAX_RETRIES: ${DB_CONNECT_MAX_RETRIES:-10}
+      DB_CONNECT_RETRY_DELAY: ${DB_CONNECT_RETRY_DELAY:-2s}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       JWT_ISSUER: ${JWT_ISSUER:-catat-uangku}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-catat-uangku}
@@ -28,14 +29,14 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-}
-      FRONTEND_URL: ${FRONTEND_URL:-https://uangku.mohaproject.tech}
+      FRONTEND_URL: ${FRONTEND_URL:-}
       FRONTEND_REDIRECT_URL: ${FRONTEND_REDIRECT_URL:-}
       MAIL_API_URL: ${MAIL_API_URL:-}
       MAIL_API_KEY: ${MAIL_API_KEY:-}
       MAIL_FROM_EMAIL: ${MAIL_FROM_EMAIL:-}
       MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Natakas}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
-      TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-uangku.mohaproject.tech}
+      TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}
       NATA_AI_API_KEY: ${NATA_AI_API_KEY:-}
       NATA_AI_BASE_URL: ${NATA_AI_BASE_URL:-}
       NATA_AI_MODEL: ${NATA_AI_MODEL:-}
@@ -64,17 +65,6 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
-    networks:
-      - moha_network
-      - db_network
 
 volumes:
   uploads_data:
-
-networks:
-  moha_network:
-    external: true
-    name: moha_network
-  db_network:
-    external: true
-    name: db_network

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigDefaults(t *testing.T) {
@@ -209,5 +210,198 @@ func TestLoadConfigCORSFallsBackToFrontendURL(t *testing.T) {
 	want := []string{"https://uangku.mohaproject.tech"}
 	if !reflect.DeepEqual(Cfg.CORSAllowedOrigins, want) {
 		t.Fatalf("expected CORSAllowedOrigins %#v, got %#v", want, Cfg.CORSAllowedOrigins)
+	}
+}
+
+func TestLoadConfigDBAutoMigrateDefaultsAndStrictParsing(t *testing.T) {
+	cases := []struct {
+		name      string
+		appEnv    string
+		rawVal    string
+		wantVal   bool
+		wantError bool
+	}{
+		{
+			name:      "production unset defaults to false",
+			appEnv:    "production",
+			rawVal:    "",
+			wantVal:   false,
+			wantError: false,
+		},
+		{
+			name:      "development unset fails closed to false",
+			appEnv:    "development",
+			rawVal:    "",
+			wantVal:   false,
+			wantError: false,
+		},
+		{
+			name:      "development explicit true",
+			appEnv:    "development",
+			rawVal:    "true",
+			wantVal:   true,
+			wantError: false,
+		},
+		{
+			name:      "explicit TRUE uppercase with whitespace",
+			appEnv:    "development",
+			rawVal:    "  TRUE  ",
+			wantVal:   true,
+			wantError: false,
+		},
+		{
+			name:      "production explicit false",
+			appEnv:    "production",
+			rawVal:    "false",
+			wantVal:   false,
+			wantError: false,
+		},
+		{
+			name:      "production explicit true allowed for planned migration",
+			appEnv:    "production",
+			rawVal:    "true",
+			wantVal:   true,
+			wantError: false,
+		},
+		{
+			name:      "invalid value fails closed and returns error",
+			appEnv:    "production",
+			rawVal:    "flase",
+			wantVal:   false,
+			wantError: true,
+		},
+		{
+			name:      "numeric ambiguous value rejected",
+			appEnv:    "development",
+			rawVal:    "1",
+			wantVal:   false,
+			wantError: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("APP_ENV", tc.appEnv)
+			t.Setenv("DB_AUTO_MIGRATE", tc.rawVal)
+			t.Setenv("DB_CONNECT_MAX_RETRIES", "")
+			t.Setenv("DB_CONNECT_RETRY_DELAY", "")
+
+			cfg, err := LoadConfigE()
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("expected error for DB_AUTO_MIGRATE=%q, got nil", tc.rawVal)
+				}
+				if cfg != nil && cfg.DBAutoMigrate {
+					t.Fatalf("expected fail-closed DBAutoMigrate=false on error, got true")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.DBAutoMigrate != tc.wantVal {
+				t.Fatalf("expected DBAutoMigrate=%v, got %v", tc.wantVal, cfg.DBAutoMigrate)
+			}
+		})
+	}
+}
+
+func TestLoadConfigDBConnectRetryDefaultsAndValidation(t *testing.T) {
+	t.Run("defaults when unset", func(t *testing.T) {
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("DB_AUTO_MIGRATE", "false")
+		t.Setenv("DB_CONNECT_MAX_RETRIES", "")
+		t.Setenv("DB_CONNECT_RETRY_DELAY", "")
+
+		cfg, err := LoadConfigE()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.DBConnectMaxRetries != 10 {
+			t.Fatalf("expected default DBConnectMaxRetries=10, got %d", cfg.DBConnectMaxRetries)
+		}
+		if cfg.DBConnectRetryDelay != 2*time.Second {
+			t.Fatalf("expected default DBConnectRetryDelay=2s, got %v", cfg.DBConnectRetryDelay)
+		}
+	})
+
+	t.Run("custom valid values", func(t *testing.T) {
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("DB_AUTO_MIGRATE", "false")
+		t.Setenv("DB_CONNECT_MAX_RETRIES", "15")
+		t.Setenv("DB_CONNECT_RETRY_DELAY", "500ms")
+
+		cfg, err := LoadConfigE()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.DBConnectMaxRetries != 15 {
+			t.Fatalf("expected DBConnectMaxRetries=15, got %d", cfg.DBConnectMaxRetries)
+		}
+		if cfg.DBConnectRetryDelay != 500*time.Millisecond {
+			t.Fatalf("expected DBConnectRetryDelay=500ms, got %v", cfg.DBConnectRetryDelay)
+		}
+	})
+
+	t.Run("invalid max retries returns error", func(t *testing.T) {
+		t.Setenv("DB_AUTO_MIGRATE", "false")
+		t.Setenv("DB_CONNECT_MAX_RETRIES", "0")
+		t.Setenv("DB_CONNECT_RETRY_DELAY", "")
+
+		if _, err := LoadConfigE(); err == nil {
+			t.Fatalf("expected error for DB_CONNECT_MAX_RETRIES=0, got nil")
+		}
+	})
+
+	t.Run("invalid retry delay returns error", func(t *testing.T) {
+		t.Setenv("DB_AUTO_MIGRATE", "false")
+		t.Setenv("DB_CONNECT_MAX_RETRIES", "")
+		t.Setenv("DB_CONNECT_RETRY_DELAY", "not-a-duration")
+
+		if _, err := LoadConfigE(); err == nil {
+			t.Fatalf("expected error for invalid DB_CONNECT_RETRY_DELAY, got nil")
+		}
+	})
+}
+
+func TestLoadConfigParallelDomainNatakasHostOnlyCookie(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DB_AUTO_MIGRATE", "false")
+	t.Setenv("DB_CONNECT_MAX_RETRIES", "")
+	t.Setenv("DB_CONNECT_RETRY_DELAY", "")
+	t.Setenv("FRONTEND_URL", "https://natakas.my.id")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://natakas.my.id")
+	t.Setenv("BACKEND_URL", "https://natakas.my.id")
+	t.Setenv("GOOGLE_REDIRECT_URL", "")
+	t.Setenv("FRONTEND_REDIRECT_URL", "")
+	t.Setenv("COOKIE_DOMAIN", "   ")
+	t.Setenv("COOKIE_SECURE", "")
+	t.Setenv("JWT_ISSUER", "catat-uangku")
+	t.Setenv("JWT_AUDIENCE", "catat-uangku")
+
+	cfg, err := LoadConfigE()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.DBAutoMigrate {
+		t.Fatalf("expected DBAutoMigrate=false in production")
+	}
+	if cfg.CookieDomain != "" {
+		t.Fatalf("expected empty CookieDomain for host-only cookies, got %q", cfg.CookieDomain)
+	}
+	if !cfg.CookieSecure {
+		t.Fatalf("expected CookieSecure=true by default in production")
+	}
+	if cfg.GoogleRedirectURL != "https://natakas.my.id/api/v1/auth/google/callback" {
+		t.Fatalf("unexpected GoogleRedirectURL: %q", cfg.GoogleRedirectURL)
+	}
+	if cfg.FrontendRedirectURL != "https://natakas.my.id/auth/callback" {
+		t.Fatalf("unexpected FrontendRedirectURL: %q", cfg.FrontendRedirectURL)
+	}
+	if !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"https://natakas.my.id"}) {
+		t.Fatalf("unexpected CORSAllowedOrigins: %#v", cfg.CORSAllowedOrigins)
+	}
+	if cfg.JWTIssuer != "catat-uangku" || cfg.JWTAudience != "catat-uangku" {
+		t.Fatalf("expected existing JWT issuer/audience preserved, got %q / %q", cfg.JWTIssuer, cfg.JWTAudience)
 	}
 }

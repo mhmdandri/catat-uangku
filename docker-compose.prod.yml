@@ -1,0 +1,33 @@
+services:
+  backend:
+    env_file:
+      - path: ${DB_ENV_FILE:?Set DB_ENV_FILE in .env to the standalone PostgreSQL env file}
+        required: true
+    environment:
+      APP_ENV: production
+      DB_HOST: ${DB_HOST:-postgres-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-natakas}
+      DB_NAME: ${DB_NAME:-natakas}
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+      DB_AUTO_MIGRATE: ${DB_AUTO_MIGRATE:-false}
+      DB_CONNECT_MAX_RETRIES: ${DB_CONNECT_MAX_RETRIES:-15}
+      DB_CONNECT_RETRY_DELAY: ${DB_CONNECT_RETRY_DELAY:-2s}
+      ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in .env}
+    networks:
+      - moha_network
+      - db_network
+
+volumes:
+  uploads_data:
+    external: true
+    name: ${UPLOADS_VOLUME_NAME:-backend_uploads_data}
+
+networks:
+  moha_network:
+    external: true
+    name: ${APP_NETWORK_NAME:-moha_network}
+  db_network:
+    external: true
+    name: ${DB_NETWORK_NAME:-db_network}

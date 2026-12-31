@@ -16,40 +16,182 @@ import (
 	"catatan-keuangan/modules/transactions"
 	userprofile "catatan-keuangan/modules/user_profile"
 	"catatan-keuangan/modules/users"
+	"context"
+	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
+const (
+	defaultDBConnectMaxRetries = 10
+	defaultDBConnectRetryDelay = 2 * time.Second
+	defaultDBPingTimeout       = 5 * time.Second
+)
+
 var DB *gorm.DB
 
-func ConnectDB() {
-	c := config.Cfg
-	dsn := fmt.Sprintf(
+// InitOptions memungkinkan injeksi dialector/sleep/timeout untuk pengujian terisolasi.
+type InitOptions struct {
+	OpenDialector func(dsn string) gorm.Dialector
+	Sleep         func(time.Duration)
+	PingTimeout   time.Duration
+	NowFunc       func() time.Time
+}
+
+// BuildDSN memvalidasi field koneksi database dan membentuk DSN PostgreSQL.
+func BuildDSN(c *config.Config) (string, error) {
+	if c == nil {
+		return "", errors.New("konfigurasi database tidak tersedia")
+	}
+	host := strings.TrimSpace(c.DBHost)
+	port := strings.TrimSpace(c.DBPort)
+	user := strings.TrimSpace(c.DBUser)
+	name := strings.TrimSpace(c.DBName)
+	sslMode := strings.TrimSpace(c.DBSSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+
+	var missing []string
+	if host == "" {
+		missing = append(missing, "DB_HOST")
+	}
+	if port == "" {
+		missing = append(missing, "DB_PORT")
+	}
+	if user == "" {
+		missing = append(missing, "DB_USER")
+	}
+	if name == "" {
+		missing = append(missing, "DB_NAME")
+	}
+	if len(missing) > 0 {
+		return "", fmt.Errorf("konfigurasi database belum lengkap: %s wajib diisi", strings.Join(missing, ", "))
+	}
+
+	return fmt.Sprintf(
 		"host=%s user=%s password=%s dbname=%s port=%s sslmode=%s TimeZone=Asia/Jakarta",
-		c.DBHost,
-		c.DBUser,
+		host,
+		user,
 		c.DBPassword,
-		c.DBName,
-		c.DBPort,
-		c.DBSSLMode,
-	)
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		NowFunc: func() time.Time {
-			return time.Now().In(common.JakartaLocation())
-		},
-	})
+		name,
+		port,
+		sslMode,
+	), nil
+}
+
+// ConnectDB membuka koneksi database global sesuai config.Cfg.
+func ConnectDB() {
+	db, err := InitDB(config.Cfg)
 	if err != nil {
-		log.Fatal("Gagal membuat koneksi ke database", err)
+		log.Fatal("Gagal inisialisasi database: ", err)
 	}
 	DB = db
-	if err := db.Exec(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";`).Error; err != nil {
-		log.Fatal("Gagal mengaktifkan ekstensi uuid-ossp", err)
+}
+
+// InitDB membuka koneksi PostgreSQL dengan retry readiness check dan menjalankan auto-migration
+// hanya apabila c.DBAutoMigrate bernilai true.
+func InitDB(c *config.Config) (*gorm.DB, error) {
+	return InitDBWithOptions(c, InitOptions{})
+}
+
+// InitDBWithOptions sama dengan InitDB dengan opsi dependensi yang dapat di-override untuk pengujian.
+func InitDBWithOptions(c *config.Config, opts InitOptions) (*gorm.DB, error) {
+	dsn, err := BuildDSN(c)
+	if err != nil {
+		return nil, err
 	}
-	err = db.AutoMigrate(
+
+	openDialector := opts.OpenDialector
+	ownsPool := false
+	if openDialector == nil {
+		openDialector = postgres.Open
+		ownsPool = true
+	}
+	sleepFn := opts.Sleep
+	if sleepFn == nil {
+		sleepFn = time.Sleep
+	}
+	pingTimeout := opts.PingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultDBPingTimeout
+	}
+	nowFunc := opts.NowFunc
+	if nowFunc == nil {
+		nowFunc = func() time.Time {
+			return time.Now().In(common.JakartaLocation())
+		}
+	}
+
+	maxRetries := c.DBConnectMaxRetries
+	if maxRetries <= 0 {
+		maxRetries = defaultDBConnectMaxRetries
+	}
+	retryDelay := c.DBConnectRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = defaultDBConnectRetryDelay
+	}
+
+	var db *gorm.DB
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		candidate, openErr := gorm.Open(openDialector(dsn), &gorm.Config{
+			NowFunc: nowFunc,
+		})
+		if openErr == nil {
+			sqlDB, sqlErr := candidate.DB()
+			if sqlErr != nil {
+				openErr = sqlErr
+			} else {
+				pingCtx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+				pingErr := sqlDB.PingContext(pingCtx)
+				cancel()
+				if pingErr == nil {
+					db = candidate
+					lastErr = nil
+					break
+				}
+				openErr = pingErr
+				if ownsPool {
+					_ = sqlDB.Close()
+				}
+			}
+		}
+
+		lastErr = openErr
+		log.Printf("[database] percobaan koneksi %d/%d gagal: %v", attempt, maxRetries, openErr)
+		if attempt < maxRetries {
+			sleepFn(retryDelay)
+		}
+	}
+	if lastErr != nil || db == nil {
+		return nil, fmt.Errorf("gagal terhubung ke database setelah %d percobaan: %w", maxRetries, lastErr)
+	}
+
+	if c.DBAutoMigrate {
+		log.Println("[database] DB_AUTO_MIGRATE=true: menjalankan auto-migration schema dan seeding kategori")
+		if err := RunAutoMigrations(db); err != nil {
+			return nil, err
+		}
+	} else {
+		log.Println("[database] DB_AUTO_MIGRATE=false: melewati seluruh operasi migrasi schema dan seeding startup")
+	}
+
+	return db, nil
+}
+
+// RunAutoMigrations menjalankan seluruh operasi inisialisasi ekstensi, AutoMigrate, index/constraint,
+// default backfill, dan seeding kategori. Hanya dipanggil ketika DB_AUTO_MIGRATE=true.
+func RunAutoMigrations(db *gorm.DB) error {
+	if err := db.Exec(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";`).Error; err != nil {
+		return fmt.Errorf("gagal mengaktifkan ekstensi uuid-ossp: %w", err)
+	}
+	err := db.AutoMigrate(
 		&users.User{},
 		&users.EmailChangeToken{},
 		&groups.Group{},
@@ -70,21 +212,22 @@ func ConnectDB() {
 		&splitbills.SplitBillItem{},
 	)
 	if err != nil {
-		log.Fatal("Gagal melakukan migrasi database", err)
+		return fmt.Errorf("gagal melakukan migrasi database: %w", err)
 	}
 	if err := ensureInvitationUniqueIndex(db); err != nil {
-		log.Fatal("Gagal membuat unique index undangan", err)
+		return fmt.Errorf("gagal membuat unique index undangan: %w", err)
 	}
 	if err := ensureNotificationSchema(db); err != nil {
-		log.Fatal("Gagal membuat schema notifikasi", err)
+		return fmt.Errorf("gagal membuat schema notifikasi: %w", err)
 	}
 	if err := ensurePeriodStartDayDefaults(db); err != nil {
-		log.Fatal("Gagal memastikan default tanggal mulai periode", err)
+		return fmt.Errorf("gagal memastikan default tanggal mulai periode: %w", err)
 	}
 	if err := ensureRefreshTokenSchema(db); err != nil {
-		log.Fatal("Gagal memastikan schema refresh token", err)
+		return fmt.Errorf("gagal memastikan schema refresh token: %w", err)
 	}
 	seedCategories(db)
+	return nil
 }
 
 func ensureRefreshTokenSchema(db *gorm.DB) error {

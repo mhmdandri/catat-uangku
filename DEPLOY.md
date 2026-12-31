@@ -1,136 +1,177 @@
-# Panduan Environment & Deploy — Natakas Backend
+# Panduan Environment, Deploy & Migrasi — NataKas Backend
 
-Dokumen ini menjadi checklist lengkap saat menjalankan **Natakas Backend** di **Developer Mode** maupun saat **deploy dari awal (Production Mode)** supaya tidak ada secret atau environment variable yang terlewat.
+Dokumen ini menjadi panduan operasional **NataKas Backend** untuk **Development Mode**, **Production Mode (PostgreSQL Standalone)**, **Migrasi Database Terencana**, **Parallel Deployment**, dan **Rollback**.
 
 ---
 
 ## 1. Prioritas File Environment (`config/config.go`)
 
-Backend otomatis memilih file `.env` berdasarkan `APP_ENV` (prioritas dari tertinggi ke terendah):
+Backend otomatis memilih file `.env` berdasarkan `APP_ENV` (prioritas tertinggi → terendah):
 
-- **Developer Mode (`APP_ENV=development` atau kosong):**
+- **Development Mode (`APP_ENV=development` atau kosong):**
   1. Environment variable proses / shell
   2. `.env.development.local`
   3. `.env.local`
   4. `.env.development`
   5. `.env`
 - **Production Mode (`APP_ENV=production`):**
-  1. Environment variable proses / Docker Compose
+  1. Environment variable proses / Docker Compose (`environment` > `env_file`)
   2. `.env.production.local`
   3. `.env.production`
   4. `.env`
-  *(File `.env.local` sengaja **tidak** dimuat saat `APP_ENV=production` agar konfigurasi lokal developer tidak membocori production.)*
+  *(File `.env.local` sengaja **tidak** dimuat saat `APP_ENV=production`.)*
 
-> File `.env`, `.env.local`, `.env.development`, dan `.env.production` di-ignore oleh Git. Hanya file `*.example` yang masuk ke repository.
+> File `.env`, `.env.local`, `.env.development`, dan `.env.production` di-ignore oleh Git. Jangan pernah memasukkan kredensial atau secret ke repository.
 
 ---
 
-## 2. Daftar Lengkap Secret & Environment Variables
+## 2. Pengendalian Auto-Migration (`DB_AUTO_MIGRATE`)
 
-### A. Secret Wajib (Simpan di Password Manager / Vault)
+`DB_AUTO_MIGRATE` menggunakan validasi **strict boolean (`"true"` | `"false"`)** dan prinsip **fail-closed**:
 
-| Variable | Wajib di Prod? | Fungsi | Cara Mendapatkan / Generate |
-| :--- | :---: | :--- | :--- |
-| `DB_PASSWORD` | **Wajib** | Password user PostgreSQL | Generate: `openssl rand -base64 32` |
-| `JWT_SECRET` | **Wajib** | Signing key token akses & refresh (min. 32 karakter) | Generate: `openssl rand -base64 48` |
-| `GOOGLE_CLIENT_ID` | Opsional* | OAuth2 Client ID untuk Login Google | Google Cloud Console → APIs & Services → Credentials |
-| `GOOGLE_CLIENT_SECRET` | Opsional* | OAuth2 Client Secret untuk Login Google | Google Cloud Console → APIs & Services → Credentials |
-| `MAIL_API_KEY` | Opsional** | API Key untuk `mail-api` (verifikasi email, reset password, undangan grup) | Dari konfigurasi service `mail-api` Anda |
-| `TURNSTILE_SECRET_KEY` | Opsional*** | Secret key anti-bot Cloudflare Turnstile (login/register) | Cloudflare Dashboard → Turnstile → Widget → Secret Key |
+- Jika **tidak diset / kosong**: default **`false`** di semua environment.
+- Jika bernilai **tidak valid** (mis. `"yes"`, `"1"`, `"flase"`): startup langsung gagal dengan error validasi (tidak pernah menjalankan migrasi secara tidak sengaja).
+- Ketika **`DB_AUTO_MIGRATE=false`** (wajib di production & parallel deployment):
+  - Backend tetap melakukan koneksi PostgreSQL dengan retry readiness check (`DB_CONNECT_MAX_RETRIES`, `DB_CONNECT_RETRY_DELAY`).
+  - Backend **tidak** menjalankan `CREATE EXTENSION`, `GORM AutoMigrate`, `ensureInvitationUniqueIndex`, `ensureNotificationSchema`, `ensurePeriodStartDayDefaults`, `ensureRefreshTokenSchema`, `seedCategories`, maupun operasi DDL/seeding startup lainnya.
+  - Seluruh operasi CRUD & fitur bisnis berjalan normal terhadap schema existing.
+- Ketika **`DB_AUTO_MIGRATE=true`** (eksplisit di development lokal):
+  - Seluruh inisialisasi ekstensi, migrasi schema, index/constraint, default backfill, dan seeding kategori dijalankan seperti perilaku existing.
 
-- \* Jika dikosongkan, fitur Login dengan Google nonaktif.
-- \** Jika `MAIL_API_URL` dikosongkan, token tetap dibuat tetapi email tidak dikirim (aman untuk dev lokal).
-- \*** Jika dikosongkan, verifikasi Turnstile dilewati otomatis (cocok untuk dev lokal). Di production **sangat disarankan diisi** dan harus sepasang dengan `NEXT_PUBLIC_TURNSTILE_SITE_KEY` di frontend.
+---
 
-### B. Konfigurasi Non-Secret
+## 3. Daftar Environment Variables Utama
 
-| Variable | Contoh Developer | Contoh Production | Keterangan |
+| Variable | Contoh Development | Contoh Production (Standalone DB) | Keterangan |
 | :--- | :--- | :--- | :--- |
-| `APP_ENV` | `development` | `production` | Mengatur default `COOKIE_SECURE`, perilaku OAuth redirect, dan prioritas file `.env` |
-| `APP_PORT` | `:8080` | `:8080` | Port listen server Go |
-| `DB_HOST` | `127.0.0.1` | `catat-db` | Di `docker-compose.yml`, otomatis memakai container `catat-db` |
+| `APP_ENV` | `development` | `production` | Mode aplikasi & default `COOKIE_SECURE` / `ENABLE_SWAGGER` |
+| `APP_PORT` | `:8080` | `:8080` | Port listen internal server Go |
+| `DB_HOST` | `127.0.0.1` / `db` | `postgres-db` | Host PostgreSQL standalone di `db_network` |
 | `DB_PORT` | `5432` | `5432` | Port PostgreSQL |
-| `DB_USER` | `postgres` | `natakas` | User PostgreSQL |
-| `DB_NAME` | `catatuangku` | `natakas` | Nama database PostgreSQL |
-| `DB_SSLMODE` | `disable` | `disable` / `require` | `disable` untuk container internal Docker, `require` untuk managed DB eksternal |
-| `JWT_ISSUER` | `catatuangku-api` | `natakas-api` | Klaim `iss` JWT *(jangan ubah saat app sudah live jika tidak ingin me-logout semua sesi)* |
-| `JWT_AUDIENCE` | `catatuangku-client` | `natakas-client` | Klaim `aud` JWT |
-| `COOKIE_DOMAIN` | *(kosong)* | *(kosong)* atau `.domainanda.com` | Isi dengan titik di depan hanya jika frontend & backend beda subdomain |
-| `COOKIE_SECURE` | `false` | `true` | Wajib `true` di HTTPS production |
-| `COOKIE_SAMESITE` | `lax` | `lax` / `none` | Gunakan `none` hanya jika cross-site dengan `COOKIE_SECURE=true` |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | `https://app.domainanda.com` | Origin frontend yang diizinkan (pisahkan koma, tanpa trailing `/`) |
-| `FRONTEND_URL` | `http://localhost:3000` | `https://app.domainanda.com` | Base URL untuk tautan di email verifikasi, reset password, & undangan grup |
-| `FRONTEND_REDIRECT_URL` | `http://localhost:3000/auth/callback` | `https://app.domainanda.com/auth/callback` | Tujuan redirect setelah login Google berhasil |
-| `BACKEND_URL` | `http://localhost:8080` | `https://api.domainanda.com` | Fallback untuk membentuk `GOOGLE_REDIRECT_URL` |
-| `GOOGLE_REDIRECT_URL` | `http://localhost:8080/api/v1/auth/google/callback` | `https://api.domainanda.com/api/v1/auth/google/callback` | Harus **persis sama** dengan Authorized Redirect URI di Google Cloud Console |
-| `MAIL_API_URL` | *(kosong)* | `http://mail-api:8082/api/send-email` | Endpoint service pengirim email |
-| `MAIL_FROM_EMAIL` | `no-reply@localhost` | `no-reply@domainanda.com` | Alamat pengirim email |
-| `MAIL_FROM_NAME` | `Natakas` | `Natakas` | Nama pengirim email |
-| `TURNSTILE_HOSTNAMES` | `localhost` | `app.domainanda.com` | Allowlist hostname Turnstile (tanpa `https://`, pisahkan koma jika lebih dari satu) |
+| `DB_USER` | `natakas_dev` | `natakas` | User PostgreSQL |
+| `DB_NAME` | `natakas_dev` | `natakas` | Nama database PostgreSQL |
+| `DB_SSLMODE` | `disable` | `disable` / `require` | `disable` di `db_network` internal |
+| `DB_AUTO_MIGRATE` | `true` *(eksplisit)* | `false` *(wajib)* | Mencegah konflik DDL/seed di production & parallel deployment |
+| `DB_CONNECT_MAX_RETRIES` | `10` | `15` | Jumlah percobaan koneksi saat PostgreSQL belum siap |
+| `DB_CONNECT_RETRY_DELAY` | `2s` | `2s` | Jeda antar percobaan koneksi |
+| `DB_ENV_FILE` | *(tidak dipakai)* | Path file env DB standalone | Dipakai `docker-compose.prod.yml` untuk memuat `DB_PASSWORD` |
+| `UPLOADS_VOLUME_NAME` | *(lokal dev)* | `backend_uploads_data` | External volume upload bersama (mount `/app/uploads`) |
+| `BACKEND_CONTAINER_NAME` | `natakas-backend-dev` | `catat-backend` / `natakas-backend` | Wajib berbeda antar instance saat parallel deployment |
+| `JWT_SECRET` | secret dev ≥32 char | *(pertahankan existing!)* | **Jangan ubah** secret existing di production |
+| `JWT_ISSUER` | `catat-uangku` | `catat-uangku` | Pertahankan konsisten agar sesi/token tetap valid |
+| `JWT_AUDIENCE` | `catat-uangku` | `catat-uangku` | Pertahankan konsisten agar sesi/token tetap valid |
+| `COOKIE_DOMAIN` | *(kosong)* | *(kosong)* | Kosongkan untuk **host-only cookies** (wajib saat paralel!) |
+| `COOKIE_SECURE` | `false` | `true` | Wajib `true` di HTTPS |
+| `COOKIE_SAMESITE` | `lax` | `lax` | Gunakan `none` hanya jika cross-site + `COOKIE_SECURE=true` |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | `https://natakas.my.id` | Origin frontend yang diizinkan (pisahkan koma) |
+| `FRONTEND_URL` | `http://localhost:3000` | `https://natakas.my.id` | Base URL tautan email verifikasi, reset password, ubah email, & undangan grup |
+| `FRONTEND_REDIRECT_URL` | `http://localhost:3000/auth/callback` | `https://natakas.my.id/auth/callback` | Redirect akhir Google OAuth web |
+| `GOOGLE_REDIRECT_URL` | `http://localhost:8080/api/v1/auth/google/callback` | `https://natakas.my.id/api/v1/auth/google/callback` | Wajib terdaftar di Google Cloud Console |
+| `TURNSTILE_HOSTNAMES` | `localhost` | `natakas.my.id` | Allowlist hostname Cloudflare Turnstile |
+| `ENABLE_SWAGGER` | `true` | `false` | Nonaktifkan Swagger di production |
 
 ---
 
-## 3. Menjalankan Developer Mode (Lokal)
+## 4. Menjalankan Development Mode (Lokal)
 
-1. Salin template environment:
-   ```bash
-   cp .env.example .env.local
-   ```
-2. Sesuaikan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME` dengan PostgreSQL lokal Anda.
-3. Jalankan backend:
-   ```bash
-   go run .
-   ```
-   Server berjalan di `http://localhost:8080` (Swagger UI di `http://localhost:8080/swagger/index.html`).
-
----
-
-## 4. Deploy dari Awal — Production Mode (VPS + Docker Compose)
-
-### Langkah 1: Pastikan Docker Network Tersedia
-`docker-compose.yml` menggunakan external network `moha_network` (supaya backend, frontend, reverse proxy, dan `mail-api` bisa saling terhubung):
+### A. Menggunakan Docker Compose Development (PostgreSQL Lokal)
 ```bash
-docker network create moha_network || true
+cp .env.example .env
+# Pastikan JWT_SECRET terisi (minimal 32 karakter) dan DB_AUTO_MIGRATE=true
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+Overlay `docker-compose.dev.yml` membuat:
+- Container PostgreSQL lokal (`natakas-db-dev`) dengan volume terpisah `postgres_dev_data`
+- Volume upload lokal terpisah `natakas_uploads_dev_data` (di-mount ke `/app/uploads`)
+- Network bridge lokal `natakas_dev_net` (tidak memerlukan `moha_network` / `db_network`)
+
+### B. Menggunakan `go run .`
+```bash
+cp .env.example .env.local
+# Pastikan DB_AUTO_MIGRATE=true dan kredensial PostgreSQL lokal sudah benar
+go run .
 ```
 
-### Langkah 2: Buat File `.env` Production
+---
+
+## 5. Deploy Production Mode (PostgreSQL Standalone + Shared Uploads)
+
+### Prasyarat VPS
+1. External Docker network `moha_network` dan `db_network` sudah tersedia.
+2. Container PostgreSQL standalone (`postgres-db`) berjalan di `db_network`.
+3. External Docker volume `backend_uploads_data` sudah tersedia.
+4. File env secret PostgreSQL standalone tersedia di path yang dikonfigurasi pada `DB_ENV_FILE`.
+
+### Langkah Deploy
 ```bash
 cp .env.example .env
 chmod 600 .env
 ```
-
-### Langkah 3: Generate & Isi Semua Secret di `.env`
-Generate secret acak yang kuat di server:
-```bash
-# Untuk DB_PASSWORD
-openssl rand -base64 32
-
-# Untuk JWT_SECRET
-openssl rand -base64 48
-```
-Lalu buka `.env` dan pastikan semua bagian berikut sudah terisi benar:
+Sesuaikan `.env` production (minimal cek checklist berikut):
 - `APP_ENV=production`
-- `DB_USER`, `DB_PASSWORD`, `DB_NAME`
-- `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`
-- `COOKIE_SECURE=true`
-- `CORS_ALLOWED_ORIGINS`, `FRONTEND_URL`, `FRONTEND_REDIRECT_URL`, `BACKEND_URL`
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URL` *(pastikan `GOOGLE_REDIRECT_URL` terdaftar di Google Cloud Console)*
-- `MAIL_API_URL`, `MAIL_API_KEY`, `MAIL_FROM_EMAIL`, `MAIL_FROM_NAME=Natakas`
-- `TURNSTILE_SECRET_KEY`, `TURNSTILE_HOSTNAMES` *(hostname harus cocok dengan domain frontend)*
+- `DB_AUTO_MIGRATE=false`
+- `DB_ENV_FILE=/path/to/postgresDB/secrets/natakas.env` *(path aktual di VPS)*
+- `DB_HOST=postgres-db`, `DB_PORT=5432`, `DB_USER=natakas`, `DB_NAME=natakas`, `DB_SSLMODE=disable`
+- `UPLOADS_VOLUME_NAME=backend_uploads_data`
+- `BACKEND_CONTAINER_NAME=natakas-backend` *(atau `catat-backend` untuk instance lama)*
+- `JWT_SECRET`, `JWT_ISSUER=catat-uangku`, `JWT_AUDIENCE=catat-uangku` *(sama dengan existing)*
+- `COOKIE_DOMAIN=` *(kosong — host-only cookie)*, `COOKIE_SECURE=true`
+- `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS`, `FRONTEND_REDIRECT_URL`, `GOOGLE_REDIRECT_URL`, `TURNSTILE_HOSTNAMES` sesuai domain instance
 
-### Langkah 4: Build & Jalankan Container
+Validasi dan jalankan container:
 ```bash
-docker compose up -d --build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### Langkah 5: Verifikasi Pasca-Deploy
+Verifikasi pasca-deploy:
 ```bash
-# Cek status container & healthcheck database
-docker compose ps
-
-# Cek log backend (pastikan koneksi DB & auto-migrate sukses tanpa error)
-docker compose logs -f backend
+docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=50 backend
+# Pastikan log menampilkan:
+#   [database] DB_AUTO_MIGRATE=false: melewati seluruh operasi migrasi schema dan seeding startup
+# Pastikan volume existing ter-mount ke /app/uploads:
+docker inspect "${BACKEND_CONTAINER_NAME:-natakas-backend}" --format '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{println}}{{end}}'
 ```
 
-### Catatan Saat Reset / Ganti `DB_PASSWORD` atau `DB_USER`
-Volume `postgres_data` hanya membaca `POSTGRES_USER` dan `POSTGRES_PASSWORD` saat database pertama kali dibuat. Jika Anda mengubah `DB_PASSWORD` setelah volume sudah ada, ubah juga password di dalam PostgreSQL atau hapus volume (hanya jika ingin reset total data).
+---
+
+## 6. Panduan Migrasi Database Terencana
+
+Karena `DB_AUTO_MIGRATE=false` di production, setiap perubahan schema database di masa depan dilakukan **secara terencana**:
+
+1. **Backup Wajib Sebelum Migrasi:**
+   ```bash
+   docker exec postgres-db pg_dump -U natakas -d natakas -F c -f /tmp/natakas_pre_migrate.dump
+   docker cp postgres-db:/tmp/natakas_pre_migrate.dump "./natakas_pre_migrate_$(date +%Y%m%d_%H%M).dump"
+   docker exec postgres-db rm -f /tmp/natakas_pre_migrate.dump
+   ```
+2. **Utamakan SQL Migration Additive & Backward-Compatible:**
+   Jalankan script SQL versi terkontrol (`backend/migrations/*.sql`) menggunakan `psql -v ON_ERROR_STOP=1` pada `postgres-db` sehingga kedua instance paralel tetap kompatibel.
+3. **Jika Membutuhkan One-Off GORM AutoMigrate:**
+   - Lakukan saat window maintenance / traffic rendah.
+   - Jalankan hanya **satu** proses sementara dengan `DB_AUTO_MIGRATE=true` (JANGAN pernah menyalakan `DB_AUTO_MIGRATE=true` secara permanen pada service production atau pada dua instance bersamaan).
+   - Verifikasi hasil schema di `postgres-db`, lalu pastikan seluruh service production berjalan kembali dengan `DB_AUTO_MIGRATE=false`.
+
+---
+
+## 7. Parallel Deployment Safety & Rollback
+
+Ringkasan audit keamanan parallel deployment:
+- **Tidak ada** cron job, scheduler, recurring transaction worker, atau background worker pengirim email/notifikasi di backend (semua request-driven).
+- **File upload** menggunakan nama UUIDv4 + `O_CREATE|O_EXCL` sehingga bebas tabrakan pada volume bersama `backend_uploads_data`.
+- **In-memory state** (`refreshGraceCache` 10s, mobile OAuth `grants` 1m, rate limiter) bersifat per-instance — **jangan** melakukan load-balancing round-robin antar 2 backend untuk sesi yang sama; pertahankan pemetaan 1 domain → 1 pasangan frontend+backend.
+
+### Rollback Cepat (Zero Data Loss)
+- **Aturan mutlak:** Jangan pernah jalankan `docker compose down -v`, `DROP TABLE`, atau `TRUNCATE`.
+- Untuk menonaktifkan instance baru tanpa mengganggu `uangku.mohaproject.tech`:
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml down
+  ```
+- Untuk mengembalikan versi kode:
+  ```bash
+  git checkout <commit-sebelumnya>
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+  ```
+
+Lihat runbook migrasi lengkap (termasuk Google OAuth, Cloudflare Turnstile, Reverse Proxy, dan verifikasi lintas domain) di [../docs/MIGRATION_AND_PARALLEL_DEPLOYMENT.md](../docs/MIGRATION_AND_PARALLEL_DEPLOYMENT.md).
