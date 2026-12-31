@@ -18,7 +18,11 @@ const (
 	maxMessageLength = 1500
 )
 
-var ErrRateLimited = errors.New("terlalu banyak pesan dalam satu menit, coba sebentar lagi ya")
+var (
+	ErrRateLimited    = errors.New("terlalu banyak pesan dalam satu menit, coba sebentar lagi ya")
+	ErrEmptyMessage   = errors.New("pesan tidak boleh kosong")
+	ErrMessageTooLong = errors.New("pesan terlalu panjang, maksimal 1500 karakter ya")
+)
 
 type Service interface {
 	Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (ChatResponse, error)
@@ -60,10 +64,10 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	startedAt := time.Now()
 	message := strings.TrimSpace(req.Message)
 	if message == "" {
-		return ChatResponse{}, errors.New("pesan tidak boleh kosong")
+		return ChatResponse{}, ErrEmptyMessage
 	}
 	if len([]rune(message)) > maxMessageLength {
-		return ChatResponse{}, errors.New("pesan terlalu panjang, maksimal 1500 karakter ya")
+		return ChatResponse{}, ErrMessageTooLong
 	}
 
 	if s.limiter != nil && !s.limiter.Allow(userID) {
@@ -99,7 +103,14 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		}
 		messages = append(messages, LLMMessage{Role: role, Content: content})
 	}
-	messages = append(messages, LLMMessage{Role: "user", Content: message})
+	// Bukti transfer (OCR) dibaca deterministik dulu supaya nominal transfer
+	// tidak tertukar dengan total transaksi yang sudah termasuk biaya admin.
+	proof := ParseTransferProofOCR(message)
+	userContent := message
+	if proof.IsTransferProof {
+		userContent = enrichTransferProofMessage(message, proof)
+	}
+	messages = append(messages, LLMMessage{Role: "user", Content: userContent})
 
 	tools := AssistantToolDefinitions()
 	var (
@@ -108,6 +119,26 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		quickLinks []QuickLink
 	)
 	quickLink := detectQuickLink(message)
+
+	buildResponse := func(reply, emotion string) ChatResponse {
+		drafts, changed := applyTransferProofGuard(ctx, userID, s.executor, proof, drafts)
+		reply = decorateTransferFeeReply(reply, proof, changed)
+		var primary *AssistantAction
+		if len(drafts) > 0 {
+			p := drafts[0]
+			primary = &p
+		}
+		return ChatResponse{
+			Reply:            reply,
+			Emotion:          emotion,
+			Action:           primary,
+			Actions:          drafts,
+			QuickLink:        quickLink,
+			QuickLinks:       quickLinks,
+			UsedTools:        usedTools,
+			SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
+		}
+	}
 
 	for step := 0; step < maxToolSteps; step++ {
 		res, err := s.client.Complete(ctx, CompletionRequest{
@@ -126,22 +157,8 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 				drafts = append(drafts, *parsedDraft)
 			}
 			reply, emotion := extractEmotionAndClean(rawReply)
-			var primary *AssistantAction
-			if len(drafts) > 0 {
-				p := drafts[0]
-				primary = &p
-			}
 			log.Printf("[assistant] ok steps=%d duration_ms=%d tools=%v drafts=%d emotion=%s", step+1, time.Since(startedAt).Milliseconds(), usedTools, len(drafts), emotion)
-			return ChatResponse{
-				Reply:            reply,
-				Emotion:          emotion,
-				Action:           primary,
-				Actions:          drafts,
-				QuickLink:        quickLink,
-				QuickLinks:       quickLinks,
-				UsedTools:        usedTools,
-				SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
-			}, nil
+			return buildResponse(reply, emotion), nil
 		}
 
 		messages = append(messages, LLMMessage{
@@ -187,17 +204,10 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	})
 	if err != nil {
 		if len(drafts) > 0 {
-			p := drafts[0]
-			return ChatResponse{
-				Reply:            "Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
-				Emotion:          "happy",
-				Action:           &p,
-				Actions:          drafts,
-				QuickLink:        quickLink,
-				QuickLinks:       quickLinks,
-				UsedTools:        usedTools,
-				SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
-			}, nil
+			return buildResponse(
+				"Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
+				"happy",
+			), nil
 		}
 		return ChatResponse{}, err
 	}
@@ -207,21 +217,7 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 		drafts = append(drafts, *parsedDraft)
 	}
 	reply, emotion := extractEmotionAndClean(rawReply)
-	var primary *AssistantAction
-	if len(drafts) > 0 {
-		p := drafts[0]
-		primary = &p
-	}
-	return ChatResponse{
-		Reply:            reply,
-		Emotion:          emotion,
-		Action:           primary,
-		Actions:          drafts,
-		QuickLink:        quickLink,
-		QuickLinks:       quickLinks,
-		UsedTools:        usedTools,
-		SuggestedPrompts: BuildSuggestedPrompts(usedTools, len(drafts)),
-	}, nil
+	return buildResponse(reply, emotion), nil
 }
 
 func parseStructuredFallback(raw string) (string, *TransactionDraftAction) {

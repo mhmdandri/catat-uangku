@@ -1,0 +1,15 @@
+Berhasil transfer ke
+BCA e1
+HAPUS DARI REKENINGMU
+Rincian transfer                                            ~
+Ditransfer pakai                                       ® gopay
+Status                                               Berhasil
+Nama bank                                      BCA
+Nomor rekening
+Waktu                                          08:38 PM
+Tanggal                                       15 Sep 2023
+ID transfer                                             - 0
+Jumlah transfer                            Rp255.000
+Biaya admin                                  Rp2.500
+Total pengurangan                         Rp257.500
+Kirim bukti transfer

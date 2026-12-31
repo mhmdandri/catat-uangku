@@ -30,11 +30,14 @@ func (h *assistantHandler) Chat(c *gin.Context) {
 
 	resp, err := h.service.Chat(c.Request.Context(), userID, req)
 	if err != nil {
-		if errors.Is(err, assistant.ErrRateLimited) {
+		switch {
+		case errors.Is(err, assistant.ErrEmptyMessage), errors.Is(err, assistant.ErrMessageTooLong):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, assistant.ErrRateLimited):
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-			return
+		default:
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Nata sedang istirahat sebentar. Coba kirim lagi ya."})
 		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Nata sedang istirahat sebentar. Coba kirim lagi ya."})
 		return
 	}
 

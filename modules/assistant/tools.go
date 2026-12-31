@@ -844,6 +844,27 @@ func (e *DBToolExecutor) listCategories(ctx context.Context, userID uuid.UUID, r
 	return map[string]any{"categories": items}, nil
 }
 
+// TransferFeeCategoryID mencari kategori pengeluaran pribadi yang cocok untuk
+// mencatat biaya transfer/admin (misal "Biaya Admin" atau "Biaya Lainnya").
+// Mengembalikan nil jika tidak ada kategori yang cocok.
+func (e *DBToolExecutor) TransferFeeCategoryID(ctx context.Context, userID uuid.UUID) *string {
+	if e.db == nil {
+		return nil
+	}
+	var cats []categories.Category
+	err := e.db.WithContext(ctx).
+		Where("type = ? AND group_id IS NULL AND (owner_user_id IS NULL OR owner_user_id = ?)", "expense", userID).
+		Where("LOWER(name) LIKE ? OR LOWER(name) LIKE ? OR LOWER(name) LIKE ?", "%biaya%", "%admin%", "%fee%").
+		Order("CASE WHEN LOWER(name) LIKE '%admin%' THEN 0 ELSE 1 END, name ASC").
+		Limit(1).
+		Find(&cats).Error
+	if err != nil || len(cats) == 0 {
+		return nil
+	}
+	id := cats[0].ID.String()
+	return &id
+}
+
 func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUID, rawArgs string) (*TransactionDraftAction, map[string]any) {
 	var args struct {
 		TxType      string  `json:"tx_type"`
