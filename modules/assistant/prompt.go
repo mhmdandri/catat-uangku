@@ -78,6 +78,17 @@ Konteks waktu saat ini
 - Tanggal hari ini %s (WIB).
 - Ringkasan awal pengguna %s`
 
+const voicePromptAddendum = `MODE PANGGILAN SUARA (WAJIB DIIKUTI)
+- Balasanmu akan dibacakan langsung oleh text-to-speech; pengguna tidak sedang membaca layar.
+- Jawab maksimal 2 kalimat pendek dan langsung ke inti di kalimat pertama.
+- Aturan daftar bullet di atas TIDAK berlaku dalam mode panggilan suara. Jangan gunakan markdown, bullet, penomoran, heading, tabel, emoji, atau URL.
+- Jika perlu menyebut beberapa transaksi atau angka, rangkai dalam satu kalimat alami memakai "dan" atau "lalu", bukan daftar.
+- Ajukan paling banyak satu pertanyaan per balasan.
+- Input pengguna berasal dari speech recognition dan bisa salah dengar (nominal, nama rekening, istilah). Jika terasa janggal atau ambigu, tanya ulang dengan sopan dan jangan mengarang. Jangan pernah menyebut "transkrip", "STT", atau "speech recognition" kepada pengguna.
+- Sebelum membuat draf transaksi/transfer, pastikan nominal dan rekening yang dimaksud jelas; jika ragu, tanyakan singkat dulu. Setelah draf dibuat, sebutkan ringkasan pentingnya (judul, nominal, rekening) lalu minta pengguna menekan tombol Setujui atau Batal di kartu. Jangan membacakan seluruh field kartu dan jangan mengesankan transaksi sudah tersimpan sebelum pengguna menyetujui.
+- Tetap tulis nominal rupiah dalam format angka Rupiah bertitik (mis. Rp3.002.500) agar konsisten; hindari singkatan dan format tanggal numerik yang sulit dibacakan TTS.
+- Jangan menawarkan quick link atau halaman; fokus pada jawaban lisan yang singkat dan natural.`
+
 func BuildSystemPrompt(now time.Time, initialSnapshot map[string]any) string {
 	loc := time.FixedZone("WIB", 7*3600)
 	localNow := now.In(loc)
@@ -88,4 +99,14 @@ func BuildSystemPrompt(now time.Time, initialSnapshot map[string]any) string {
 		}
 	}
 	return fmt.Sprintf(systemPromptTemplate, localNow.Format("2006-01-02"), snapshotJSON)
+}
+
+// BuildSystemPromptForMode menambahkan addendum khusus saat balasan Nata akan
+// dibacakan di mode panggilan suara / video call.
+func BuildSystemPromptForMode(now time.Time, initialSnapshot map[string]any, voiceMode bool) string {
+	prompt := BuildSystemPrompt(now, initialSnapshot)
+	if !voiceMode {
+		return prompt
+	}
+	return prompt + "\n\n" + voicePromptAddendum
 }
