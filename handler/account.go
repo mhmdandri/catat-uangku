@@ -48,8 +48,16 @@ func (h *accountHandler) CreateAccountHandler(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
+		if errors.Is(err, accounts.ErrDuplicateAccountNumber) {
+			c.JSON(http.StatusConflict, gin.H{"error": "Nomor rekening sudah terdaftar. Silakan periksa kembali."})
+			return
+		}
+		if isAccountValidationError(err) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Gagal membuat rekening. Silakan coba lagi.",
 		})
 		return
 	}
@@ -139,7 +147,15 @@ func (h *accountHandler) UpdateAccountHandler(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{
+		if errors.Is(err, accounts.ErrDuplicateAccountNumber) {
+			c.JSON(http.StatusConflict, gin.H{"error": "Nomor rekening sudah terdaftar. Silakan periksa kembali."})
+			return
+		}
+		if isAccountValidationError(err) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Gagal memperbarui akun",
 		})
 		return
@@ -233,4 +249,12 @@ func (h *accountHandler) GetAccountByUserIDHandler(c *gin.Context) {
 	accountResponses := accounts.FormatAccountListItemResponses(accountsData)
 	summary := accounts.BuildAccountSummaryByCurrency(accountsData)
 	c.JSON(http.StatusOK, gin.H{"summary": summary, "data": accountResponses})
+}
+
+func isAccountValidationError(err error) bool {
+	return errors.Is(err, accounts.ErrInvalidScope) ||
+		errors.Is(err, accounts.ErrGroupIDRequired) ||
+		errors.Is(err, accounts.ErrInvalidAccountName) ||
+		errors.Is(err, accounts.ErrInvalidAccountType) ||
+		errors.Is(err, accounts.ErrInvalidAccountNumber)
 }

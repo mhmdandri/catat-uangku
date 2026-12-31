@@ -261,6 +261,8 @@ func TestInitDBAutoMigrateFalseSkipsAllMigrationsAndSeeding(t *testing.T) {
 		"fk_notifications_user_id",
 		"idx_notifications_",
 		"idx_refresh_tokens_user_active",
+		"idx_accounts_number",
+		"uni_accounts_number",
 		"insert into \"categories\"",
 		"insert into categories",
 	}
@@ -312,6 +314,8 @@ func TestInitDBAutoMigrateTrueRunsAllMigrationAndSeedSteps(t *testing.T) {
 		"update groups",
 		"update refresh_tokens",
 		"idx_refresh_tokens_user_active",
+		"idx_accounts_number",
+		"uni_accounts_number",
 		"categories",
 	}
 

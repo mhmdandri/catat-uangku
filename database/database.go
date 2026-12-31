@@ -226,8 +226,23 @@ func RunAutoMigrations(db *gorm.DB) error {
 	if err := ensureRefreshTokenSchema(db); err != nil {
 		return fmt.Errorf("gagal memastikan schema refresh token: %w", err)
 	}
+	if err := ensureAccountSchema(db); err != nil {
+		return fmt.Errorf("gagal memastikan schema akun: %w", err)
+	}
 	seedCategories(db)
 	return nil
+}
+
+func ensureAccountSchema(db *gorm.DB) error {
+	if err := db.Exec(`
+		ALTER TABLE accounts
+		DROP CONSTRAINT IF EXISTS uni_accounts_number;
+	`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`
+		DROP INDEX IF EXISTS idx_accounts_number;
+	`).Error
 }
 
 func ensureRefreshTokenSchema(db *gorm.DB) error {
