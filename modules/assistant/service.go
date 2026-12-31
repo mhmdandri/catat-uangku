@@ -13,15 +13,18 @@ import (
 )
 
 const (
-	maxToolSteps     = 4
-	maxHistoryItems  = 8
-	maxMessageLength = 1500
+	maxToolSteps        = 4
+	maxHistoryItems     = 8
+	maxMessageLength    = 1500
+	maxOCRMessageLength = 10000
+	ocrMessagePrefix    = "[HASIL OCR STRUK]"
 )
 
 var (
-	ErrRateLimited    = errors.New("terlalu banyak pesan dalam satu menit, coba sebentar lagi ya")
-	ErrEmptyMessage   = errors.New("pesan tidak boleh kosong")
-	ErrMessageTooLong = errors.New("pesan terlalu panjang, maksimal 1500 karakter ya")
+	ErrRateLimited       = errors.New("terlalu banyak pesan dalam satu menit, coba sebentar lagi ya")
+	ErrEmptyMessage      = errors.New("pesan tidak boleh kosong")
+	ErrMessageTooLong    = errors.New("pesan terlalu panjang, maksimal 1500 karakter ya")
+	ErrOCRMessageTooLong = errors.New("teks struk terlalu panjang untuk dibaca, coba foto lebih dekat atau ketik catatan manual ya")
 )
 
 type Service interface {
@@ -66,7 +69,13 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	if message == "" {
 		return ChatResponse{}, ErrEmptyMessage
 	}
-	if len([]rune(message)) > maxMessageLength {
+	// Pesan berisi hasil OCR struk boleh lebih panjang dari chat biasa karena
+	// satu struk bisa memuat banyak item; batas khusus ini mencegah 400 palsu.
+	if strings.HasPrefix(message, ocrMessagePrefix) {
+		if len([]rune(message)) > maxOCRMessageLength {
+			return ChatResponse{}, ErrOCRMessageTooLong
+		}
+	} else if len([]rune(message)) > maxMessageLength {
 		return ChatResponse{}, ErrMessageTooLong
 	}
 
@@ -205,7 +214,7 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	if err != nil {
 		if len(drafts) > 0 {
 			return buildResponse(
-				"Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
+				"Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu draf lalu tekan Setujui supaya tercatat.",
 				"happy",
 			), nil
 		}

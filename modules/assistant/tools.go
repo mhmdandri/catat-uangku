@@ -185,7 +185,7 @@ func AssistantToolDefinitions() []ToolDefinition {
 			Type: "function",
 			Function: ToolFunctionSchema{
 				Name:        "propose_transaction",
-				Description: "Menyiapkan draf transaksi baru untuk ditampilkan sebagai kartu konfirmasi (Approval Card). Tidak menyimpan langsung ke database.",
+				Description: "Menyiapkan draf transaksi baru (draf pengeluaran atau draf pemasukan) untuk ditampilkan sebagai kartu draf. Tidak menyimpan langsung ke database.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -974,7 +974,7 @@ func (e *DBToolExecutor) proposeTransaction(ctx context.Context, userID uuid.UUI
 
 	return draft, map[string]any{
 		"status":  "draft_ready",
-		"message": "Kartu konfirmasi siap ditampilkan ke pengguna. Ingatkan pengguna untuk menekan tombol Setujui & Simpan.",
+		"message": "Kartu draf transaksi siap ditampilkan ke pengguna sebagai draf pengeluaran atau draf pemasukan. Ingatkan pengguna memeriksa drafnya lalu menekan tombol Setujui & Simpan.",
 		"draft":   draft,
 	}
 }
@@ -1040,7 +1040,7 @@ func (e *DBToolExecutor) proposeTransfer(_ context.Context, userID uuid.UUID, ra
 
 	return draft, map[string]any{
 		"status":  "draft_ready",
-		"message": "Kartu konfirmasi transfer siap ditampilkan ke pengguna. Ingatkan pengguna untuk menekan tombol Setujui & Transfer.",
+		"message": "Kartu draf transfer siap ditampilkan ke pengguna sebagai draf transfer. Ingatkan pengguna memeriksa drafnya lalu menekan tombol Setujui & Transfer.",
 		"draft":   draft,
 	}
 }
