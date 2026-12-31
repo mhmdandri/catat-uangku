@@ -6,6 +6,7 @@ type ChatHistoryMessage struct {
 }
 
 type ChatRequest struct {
-	Message string               `json:"message" binding:"required"`
-	History []ChatHistoryMessage `json:"history"`
+	Message   string               `json:"message" binding:"required"`
+	History   []ChatHistoryMessage `json:"history"`
+	VoiceMode bool                 `json:"voice_mode"`
 }

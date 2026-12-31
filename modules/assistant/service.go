@@ -82,7 +82,7 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	messages := make([]LLMMessage, 0, 2+maxHistoryItems)
 	messages = append(messages, LLMMessage{
 		Role:    "system",
-		Content: BuildSystemPrompt(s.nowFn(), snapshot),
+		Content: BuildSystemPromptForMode(s.nowFn(), snapshot, req.VoiceMode),
 	})
 
 	history := req.History
