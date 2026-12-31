@@ -77,3 +77,19 @@ func TestSystemPromptStaysCompact(t *testing.T) {
 		t.Fatalf("voice system prompt too long: %d runes (target <= 13500)", n)
 	}
 }
+
+func TestSystemPromptUsesDraftWording(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	snapshot := map[string]any{"account_count": 1}
+	for _, voice := range []bool{false, true} {
+		prompt := BuildSystemPromptForMode(now, snapshot, voice)
+		if strings.Contains(strings.ToLower(prompt), "kartu konfirmasi") {
+			t.Fatalf("voice=%v: prompt masih menyebut kartu konfirmasi", voice)
+		}
+		for _, snippet := range []string{"draf pengeluaran", "draf pemasukan", "draf transfer", "kartu draf"} {
+			if !strings.Contains(prompt, snippet) {
+				t.Fatalf("voice=%v: prompt tidak menyebut %q", voice, snippet)
+			}
+		}
+	}
+}

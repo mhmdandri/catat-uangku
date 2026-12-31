@@ -214,7 +214,7 @@ func (s *service) Chat(ctx context.Context, userID uuid.UUID, req ChatRequest) (
 	if err != nil {
 		if len(drafts) > 0 {
 			return buildResponse(
-				"Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu konfirmasi lalu tekan Setujui supaya tercatat.",
+				"Siap, Nata sudah siapkan drafnya ya. Silakan cek kartu draf lalu tekan Setujui supaya tercatat.",
 				"happy",
 			), nil
 		}
