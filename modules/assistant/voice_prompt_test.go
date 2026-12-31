@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -61,5 +62,18 @@ func TestServiceUsesVoicePromptOnlyWhenVoiceMode(t *testing.T) {
 	chatSystemContent, _ := llm2.requests[0].Messages[0].Content.(string)
 	if strings.Contains(chatSystemContent, "MODE PANGGILAN SUARA") {
 		t.Fatal("chat mode must not include voice addendum")
+	}
+}
+
+func TestSystemPromptStaysCompact(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	snapshot := map[string]any{"account_count": 1}
+	base := BuildSystemPromptForMode(now, snapshot, false)
+	voice := BuildSystemPromptForMode(now, snapshot, true)
+	if n := utf8.RuneCountInString(base); n > 12000 {
+		t.Fatalf("base system prompt too long: %d runes (target <= 12000)", n)
+	}
+	if n := utf8.RuneCountInString(voice); n > 13500 {
+		t.Fatalf("voice system prompt too long: %d runes (target <= 13500)", n)
 	}
 }

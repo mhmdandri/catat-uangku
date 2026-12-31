@@ -31,7 +31,7 @@ func (h *assistantHandler) Chat(c *gin.Context) {
 	resp, err := h.service.Chat(c.Request.Context(), userID, req)
 	if err != nil {
 		switch {
-		case errors.Is(err, assistant.ErrEmptyMessage), errors.Is(err, assistant.ErrMessageTooLong):
+		case errors.Is(err, assistant.ErrEmptyMessage), errors.Is(err, assistant.ErrMessageTooLong), errors.Is(err, assistant.ErrOCRMessageTooLong):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		case errors.Is(err, assistant.ErrRateLimited):
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})

@@ -37,6 +37,7 @@ func TestAssistantHandlerChatErrorStatus(t *testing.T) {
 	}{
 		{"pesan kosong", assistant.ErrEmptyMessage, http.StatusBadRequest, assistant.ErrEmptyMessage.Error()},
 		{"pesan terlalu panjang", assistant.ErrMessageTooLong, http.StatusBadRequest, assistant.ErrMessageTooLong.Error()},
+		{"teks OCR terlalu panjang", assistant.ErrOCRMessageTooLong, http.StatusBadRequest, assistant.ErrOCRMessageTooLong.Error()},
 		{"rate limit", assistant.ErrRateLimited, http.StatusTooManyRequests, assistant.ErrRateLimited.Error()},
 		{"error provider", errors.New("provider down"), http.StatusBadGateway, "Nata sedang istirahat sebentar. Coba kirim lagi ya."},
 	}
