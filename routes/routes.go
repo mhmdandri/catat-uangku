@@ -211,6 +211,8 @@ func InitRoutes(r *gin.Engine) {
 
 		v1.POST("/transactions", uploadIPLimiter.Middleware(), uploadUserLimiter.Middleware(), transactionHandler.CreateTransaction)
 		v1.POST("/transactions/transfer", transactionHandler.CreateTransfer)
+		v1.GET("/transactions/transfer/:id", transactionHandler.GetTransfer)
+		v1.PUT("/transactions/transfer/:id", transactionHandler.UpdateTransfer)
 		v1.GET("/transactions", transactionHandler.GetAllTransactions)
 		v1.GET("/transactions/:id", transactionHandler.GetTransactionByID)
 		v1.GET("/transactions/account/:account_id", transactionHandler.GetTransactionsByAccountID)

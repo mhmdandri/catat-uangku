@@ -156,6 +156,93 @@ func (h *transactionHandler) CreateTransfer(c *gin.Context) {
 	})
 }
 
+// GetTransfer godoc
+// @Summary Detail pasangan transaksi transfer
+// @Tags Transactions
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "Transaction ID (salah satu sisi transfer)"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /transactions/transfer/{id} [get]
+func (h *transactionHandler) GetTransfer(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id tidak valid"})
+		return
+	}
+	result, err := h.transactionService.GetTransferByTransactionID(userID, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Pasangan transaksi transfer tidak ditemukan"})
+			return
+		}
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"expense_transaction": transactions.FormatTransactionResponse(result.ExpenseTransaction),
+		"income_transaction":  transactions.FormatTransactionResponse(result.IncomeTransaction),
+	})
+}
+
+// UpdateTransfer godoc
+// @Summary Perbarui pasangan transaksi transfer (Transfer Out dan Transfer In sekaligus)
+// @Tags Transactions
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param id path string true "Transaction ID (salah satu sisi transfer)"
+// @Param request body transactions.TransferRequest true "Data transfer terbaru"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Router /transactions/transfer/{id} [put]
+func (h *transactionHandler) UpdateTransfer(c *gin.Context) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id tidak valid"})
+		return
+	}
+	var req transactions.TransferRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	result, err := h.transactionService.UpdateTransfer(userID, id, req)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Pasangan transaksi transfer tidak ditemukan"})
+			return
+		}
+		if errors.Is(err, common.ErrForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "akses tidak diizinkan"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"expense_transaction": transactions.FormatTransactionResponse(result.ExpenseTransaction),
+		"income_transaction":  transactions.FormatTransactionResponse(result.IncomeTransaction),
+	})
+}
+
 // GetAllTransactions godoc
 // @Summary Daftar transaksi
 // @Tags Transactions

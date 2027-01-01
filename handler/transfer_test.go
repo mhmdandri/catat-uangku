@@ -17,21 +17,22 @@ import (
 )
 
 type stubTxService struct {
-	gotUserID     uuid.UUID
-	gotReq        transactions.TransferRequest
+	gotUserID      uuid.UUID
+	gotTxID        uuid.UUID
+	gotReq         transactions.TransferRequest
 	gotGroupID     uuid.UUID
 	gotGroupType   string
 	gotGroupSearch string
 	gotGroupPage   int
 	gotGroupLimit  int
-	gotUserSearch string
-	gotUserScope  string
-	gotUserType   string
-	gotUserPage   int
-	gotUserLimit  int
-	res           transactions.TransferResult
-	paginatedRes  transactions.PaginatedGroupTransactionsResult
-	err           error
+	gotUserSearch  string
+	gotUserScope   string
+	gotUserType    string
+	gotUserPage    int
+	gotUserLimit   int
+	res            transactions.TransferResult
+	paginatedRes   transactions.PaginatedGroupTransactionsResult
+	err            error
 }
 
 func (s *stubTxService) Create(uuid.UUID, transactions.TransactionRequest) (transactions.Transactions, error) {
@@ -39,6 +40,17 @@ func (s *stubTxService) Create(uuid.UUID, transactions.TransactionRequest) (tran
 }
 func (s *stubTxService) CreateTransfer(userID uuid.UUID, req transactions.TransferRequest) (transactions.TransferResult, error) {
 	s.gotUserID = userID
+	s.gotReq = req
+	return s.res, s.err
+}
+func (s *stubTxService) GetTransferByTransactionID(userID, id uuid.UUID) (transactions.TransferResult, error) {
+	s.gotUserID = userID
+	s.gotTxID = id
+	return s.res, s.err
+}
+func (s *stubTxService) UpdateTransfer(userID, id uuid.UUID, req transactions.TransferRequest) (transactions.TransferResult, error) {
+	s.gotUserID = userID
+	s.gotTxID = id
 	s.gotReq = req
 	return s.res, s.err
 }
@@ -187,5 +199,84 @@ func TestCreateTransferHandler(t *testing.T) {
 		if recErr.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for %v, got %d", svcErr, recErr.Code)
 		}
+	}
+}
+
+func TestGetAndUpdateTransferHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	userID := uuid.New()
+	txID := uuid.New()
+	fromID := uuid.New()
+	toID := uuid.New()
+	transferID := uuid.New()
+
+	svc := &stubTxService{
+		res: transactions.TransferResult{
+			ExpenseTransaction: transactions.Transactions{
+				ID: txID, Title: "Reimburse (Transfer Out)", Type: "expense",
+				TotalAmount: 300000, Scope: "group", IsTransfer: true, TransferID: &transferID, Date: time.Now(),
+			},
+			IncomeTransaction: transactions.Transactions{
+				ID: uuid.New(), Title: "Reimburse (Transfer In)", Type: "income",
+				TotalAmount: 300000, Scope: "personal", IsTransfer: true, TransferID: &transferID, Date: time.Now(),
+			},
+		},
+	}
+	h := NewTransactionHandler(svc)
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", userID.String())
+		c.Next()
+	})
+	// Mount both transfer routes and :id routes to ensure no Gin route conflicts
+	r.POST("/transactions/transfer", h.CreateTransfer)
+	r.GET("/transactions/transfer/:id", h.GetTransfer)
+	r.PUT("/transactions/transfer/:id", h.UpdateTransfer)
+	r.GET("/transactions/:id", h.GetTransactionByID)
+	r.PUT("/transactions/:id", h.UpdateTransaction)
+
+	// 1. GET transfer -> 200
+	getReq := httptest.NewRequest(http.MethodGet, "/transactions/transfer/"+txID.String(), nil)
+	getRec := httptest.NewRecorder()
+	r.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET transfer, got %d body=%s", getRec.Code, getRec.Body.String())
+	}
+	if svc.gotTxID != txID || svc.gotUserID != userID {
+		t.Fatalf("unexpected forwarded args: txID=%s userID=%s", svc.gotTxID, svc.gotUserID)
+	}
+
+	// 2. PUT transfer -> 200
+	payload, _ := json.Marshal(map[string]any{
+		"from_account_id": fromID.String(),
+		"to_account_id":   toID.String(),
+		"title":           "Reimburse",
+		"total_amount":    300000,
+	})
+	putReq := httptest.NewRequest(http.MethodPut, "/transactions/transfer/"+txID.String(), bytes.NewReader(payload))
+	putReq.Header.Set("Content-Type", "application/json")
+	putRec := httptest.NewRecorder()
+	r.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PUT transfer, got %d body=%s", putRec.Code, putRec.Body.String())
+	}
+	if svc.gotReq.FromAccountID != fromID || svc.gotReq.ToAccountID != toID || svc.gotReq.TotalAmount != 300000 {
+		t.Fatalf("unexpected forwarded PUT payload: %+v", svc.gotReq)
+	}
+
+	// 3. Forbidden -> 403, NotFound -> 404
+	svc.err = common.ErrForbidden
+	forbRec := httptest.NewRecorder()
+	r.ServeHTTP(forbRec, httptest.NewRequest(http.MethodGet, "/transactions/transfer/"+txID.String(), nil))
+	if forbRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", forbRec.Code)
+	}
+
+	svc.err = gorm.ErrRecordNotFound
+	nfRec := httptest.NewRecorder()
+	r.ServeHTTP(nfRec, httptest.NewRequest(http.MethodGet, "/transactions/transfer/"+txID.String(), nil))
+	if nfRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", nfRec.Code)
 	}
 }
